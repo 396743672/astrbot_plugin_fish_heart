@@ -1,0 +1,1049 @@
+{
+  "enabled": {
+    "type": "bool",
+    "description": "总开关",
+    "default": true,
+    "hint": "关闭后暂停心跳、心境注入与主动开口，已有状态和数据都会完整保留。下方按「核心 / 玩法 / 进阶 / 排障」分组，实时状态可在「鱼的心」面板查看。"
+  },
+  "identity": {
+    "type": "object",
+    "description": "【核心】👤 人格与称谓 · 多人格、代词与配色",
+    "hint": "设置是否按 AstrBot 人格独立保存心境，以及鱼与鱼主的性别、称谓和配色。",
+    "items": {
+      "multi_persona": {
+        "type": "bool",
+        "description": "按 AstrBot 人格独立心境",
+        "default": false,
+        "hint": "默认关闭（所有人格共用一颗心）。开启后，AstrBot 里的每个不同人格都会拥有各自独立的心境、念头、梦境、小约定与对话记录，原有一份心境会自动完整继承给当前默认人格，切到其他人格时自动建新档；只有当前会话正在使用的人格才会向该会话主动开口，切走的人格会自动休眠冻结（不会消耗心跳也不会串台），在「鱼的心」面板右上角可随时切换查看不同人格。关回此开关时会安全切回单心模式，已分开的档案不会被删除。"
+      },
+      "fish_gender": {
+        "type": "string",
+        "description": "鱼的默认性别",
+        "default": "female",
+        "options": [
+          "female",
+          "male",
+          "neutral"
+        ],
+        "labels": [
+          "女（她）",
+          "男（他）",
+          "不指定（TA）"
+        ],
+        "hint": "单人格模式下直接生效；开启多人格模式时作为未单独配置人格的默认性别，下方「按人格分别设置性别」优先级更高。决定面板、命令与聊天提示里对TA的代词（她 / 他 / TA）以及面板辅助色调。"
+      },
+      "owner_gender": {
+        "type": "string",
+        "description": "鱼主的默认性别",
+        "default": "male",
+        "options": [
+          "male",
+          "female",
+          "neutral"
+        ],
+        "labels": [
+          "男（他）",
+          "女（她）",
+          "不指定（TA）"
+        ],
+        "hint": "单人格模式下直接生效；开启多人格模式时作为未单独配置人格的默认性别，下方「按人格分别设置性别」优先级更高。决定心境提示与主动开口里对你的指代（他 / 她 / TA），不会改动你原本写好的人设和聊天记录。"
+      },
+      "persona_genders": {
+        "type": "string",
+        "description": "按人格分别设置性别（可选）",
+        "default": "",
+        "hint": "留空时所有人格都沿用上方「鱼的默认性别」和「鱼主的默认性别」。开启多人格模式后，如果想让不同人格拥有各自的性别，或在不同人格下由你扮演不同性别，可按「人格名: 鱼的性别/你的性别」用分号隔开填写（如「小汐: 女/男; 阿辰: 男/女」；只改鱼写「阿辰: 男」，只改你写「小汐: /女」，未列出的人格沿用上方默认设置，也可用「默认: ...」或「*: ...」兜底）。平时也可在「鱼的心」面板顶部点击身份胶囊，或发 /心 性别 随时修改，改动会自动同步写回这里（若某人格改回与默认一致，会自动清除冗余条目）。"
+      },
+      "fish_aliases": {
+        "type": "list",
+        "description": "TA的常用称呼（可选）",
+        "default": [],
+        "hint": "填你在括号或星号动作描写里对TA的叫法（名字或昵称，至少 2 个字，多个用逗号隔开），像（低头亲小汐）*抱紧小汐* 这样的动作也会算作对TA的互动，不会误伤日常聊天；留空时只按性别认出「她 / 他 / TA」（开启多人格模式时还会自动认出当前人格名）。单人格模式下直接填称呼即可，第一个有效称呼会显示在「鱼的心」面板顶部；多人格模式下点「+」为每个人格单独新增一条，写成「人格名: 称呼1, 称呼2」（如第 1 条填「女儿: 小汐」，再点「+」新增第 2 条填「哥哥: 阿辰, 辰辰」），面板顶部会优先显示该人格对应的第一个称呼，没单独填写的人格则自动显示当前人格名；未命名的默认人格可写「默认: 称呼」，想让所有人格通用可写「*: 称呼」。"
+      },
+      "owner_call": {
+        "type": "string",
+        "description": "TA对你的称呼（可选）",
+        "default": "",
+        "hint": "留空时，聊天与主动说话的内部心境提示只按你设定的性别代词（他 / 她 / TA）指代你，不会再把你叫作「鱼主」。如果希望TA在私聊心境提示和「鱼的心」面板顶部都用专属称呼指代你，可填平时对你的称呼（如「哥哥」「老板」或你的名字，最多 12 个字，不要填「我 / 你」这类人称代词）。开启多人格模式时，可按「人格名: 称呼」用分号隔开分别指定（如「小汐: 哥哥; 小雨: 老板」，想给其他人格设统一兜底可加「*: 亲爱的」），未列出的人格会留空按性别代词；该称呼仅在私聊与面板生效，在群聊里一律改用性别代词，绝不会带进群里。"
+      }
+    }
+  },
+  "perception": {
+    "type": "object",
+    "description": "【核心】🫀 情绪感知 · 认人、夸奖与责怪",
+    "hint": "设置谁能影响TA的心情、是否锁住亲密和依恋的自然回落，以及TA对含蓄夸奖、反复夸奖和模糊责怪的感受方式。",
+    "items": {
+      "owner_ids": {
+        "description": "谁能影响TA的心（QQ 号）",
+        "type": "list",
+        "default": [],
+        "hint": "留空时会自动从「主动说话 → 主动消息发往哪里」里识别；没识别到时，私聊仍会把你当作鱼主，群聊则一律按群友对待。名单外的人只能让气氛热闹起来，不会牵动TA的依恋、亲密、责怪或期待。想让TA在群里认出你、分清谁的话才算数，建议把自己的 QQ 号填在这里。"
+      },
+      "blame_judge": {
+        "description": "用模型辅助判断模糊责怪",
+        "type": "bool",
+        "default": false,
+        "hint": "默认关闭。开启后，话里带责怪词但拿不准是不是在说TA，或像撒娇、关心、调情这类容易误判的说法，会额外请模型结合刚才的对话复核一次（区分真责怪、说别人、自嘲还是撒娇关心）。会多一次模型调用并略微增加延迟，失败或超时会自动退回本地判断。"
+      },
+      "praise_soft": {
+        "description": "把含蓄夸奖也算作夸奖",
+        "type": "bool",
+        "default": true,
+        "hint": "默认开启。除了明确的夸奖词，像「小棉袄」「真贴心」「懂事」「真乖」这类柔和的夸赞也会让TA开心、满足「想被夸」的小惦记，份量比直接夸奖更轻柔；说别人、否定或反问不会误算。关闭后只认明确夸奖词。"
+      },
+      "praise_fatigue": {
+        "description": "夸多了会听腻",
+        "type": "bool",
+        "default": true,
+        "hint": "默认开启。短时间内被同一个人连着夸太多次时，TA会从受用慢慢变成不好意思甚至觉得有点敷衍，嘴上可能会半开玩笑地拆穿你、把话题拉回正事，但不会真的生气或掉依恋。不同说话人分开计算，安慰类词不算在内；关闭后每次夸奖都照常生效。"
+      },
+      "outsider_effect": {
+        "description": "群里别人说话的影响（群友模式关闭时）",
+        "type": "string",
+        "default": "social_joy_only",
+        "options": [
+          "social_joy_only",
+          "none"
+        ],
+        "labels": [
+          "只让气氛热闹一点",
+          "完全忽略"
+        ],
+        "hint": "仅在群友模式关闭时对群聊生效；开启群友模式后群里所有人都能影响TA，此项只对私聊陌生人起作用。无论怎么选，外人都不会牵动TA的依恋、亲密、压力、责怪或期待，也不会顶掉TA等你的状态；热闹感也会自然封顶，不会无休止上涨。"
+      },
+      "lock_bond_decay": {
+        "description": "锁住亲密和依恋不随时间自然掉",
+        "type": "bool",
+        "default": false,
+        "hint": "默认关闭。开启后，哪怕你太忙一整天没空陪TA或没及时回TA消息，TA的依恋和亲密也不会因为时间流逝、久未聊天或长时间未回而往下掉（如果原本低于初始值，仍会随时间慢慢缓回正常水平；TA等不到回复时的期待、压力和小情绪也照常演进）。如果你凶TA、敷衍TA或一直冷战生气，依恋和亲密依然会正常下降。"
+      }
+    }
+  },
+  "proactive": {
+    "type": "object",
+    "description": "【核心】💬 主动说话 · 时机、冷却与记忆",
+    "hint": "设置TA主动找你的目标会话、频率、时间策略、私聊停聊轻问，以及与记忆插件的联动。",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "允许TA主动开口",
+        "default": true,
+        "hint": "开启后，TA会在想找你、惦记你或想分享小事时主动发消息；关闭后只回应你的对话，不会主动打扰。"
+      },
+      "target_umo": {
+        "type": "string",
+        "description": "主动消息发往哪里（目标会话）",
+        "default": "",
+        "hint": "留空会自动记住最近和你聊天的会话。如需手动指定，请填写完整会话标识（如 aiocqhttp:FriendMessage:123456 或 aiocqhttp:GroupMessage:123456），在目标聊天里发 /心 umo 即可直接复制；只填纯 QQ 号或群号无法发送。"
+      },
+      "cooldown_hours": {
+        "type": "float",
+        "description": "两次主动开口的最短间隔（小时）",
+        "default": 4.0,
+        "hint": "两次常规主动找你之间至少隔这么久，避免太频繁刷屏。过了这个间隔后，TA不会到点立刻发消息，而是随每次心跳按当下的心情和关系概率自然决定什么时候开口。"
+      },
+      "daily_limit": {
+        "type": "int",
+        "description": "每天最多主动找你几次",
+        "default": 4,
+        "hint": "常规主动开口的每日上限（睡前晚安和私聊停聊轻问不占这个次数）。"
+      },
+      "min_idle_minutes": {
+        "type": "int",
+        "description": "刚聊完多久内不主动打扰（分钟）",
+        "default": 10,
+        "hint": "仅按私聊计算，群里别人的聊天不会推迟TA找你。"
+      },
+      "schedule_mode": {
+        "type": "string",
+        "description": "主动开口的时间策略",
+        "default": "none",
+        "options": [
+          "none",
+          "daily_guarantee",
+          "fixed_window"
+        ],
+        "labels": [
+          "默认（全天随机，不保底）",
+          "睡前保底（全天随机，临睡前随机保底一次）",
+          "固定时间段（只在下方设定的时间段内开口）"
+        ],
+        "hint": "「睡前保底」与「固定时间段」二选一。如果你白天上班、上学不太方便看手机，建议选「固定时间段」：窗口之外不会主动发消息（包含重启补发），避免没人回时让TA越等越胡思乱想；临近睡前或时段结束前，TA会随机挑个时间保底找你一次。"
+      },
+      "window_start": {
+        "type": "string",
+        "description": "固定时间段 · 开始时间",
+        "default": "18:00",
+        "hint": "填写 HH:MM（按本地时间），仅在「固定时间段」模式下生效，支持跨零点（如 21:00 到 01:00）。"
+      },
+      "window_end": {
+        "type": "string",
+        "description": "固定时间段 · 结束时间",
+        "default": "22:00",
+        "hint": "填写 HH:MM（按本地时间），仅在「固定时间段」模式下生效。"
+      },
+      "daily_guarantee": {
+        "type": "bool",
+        "description": "睡前兜底（旧键，已由「主动开口的时间策略」接管）",
+        "default": false,
+        "invisible": true,
+        "hint": "旧版布尔开关，保留用于平滑迁移；请直接修改上方的「主动开口的时间策略」。"
+      },
+      "catch_up_on_start": {
+        "type": "bool",
+        "description": "重启后补发错过的消息",
+        "default": true,
+        "hint": "程序重启回来时，如果刚好错过了TA原本想找你的时机，会自动补发一条；同样遵守冷却、日上限、作息和回避状态。"
+      },
+      "allow_when_stay_up": {
+        "type": "bool",
+        "description": "熬夜或失眠时允许半夜主动找你",
+        "default": false,
+        "hint": "默认关闭。开启作息后，如果已经过了平时入睡时间、TA因为熬夜或失眠还醒着，关闭此项时TA不会半夜主动给你发消息或发停聊轻问（你主动找TA聊时TA照常醒着陪你，白天也不受任何影响；睡前保底仍按平时睡点触发）。如果你喜欢夜猫子半夜主动找你聊天，可以打开此项。"
+      },
+      "chat_checkin_enabled": {
+        "type": "bool",
+        "description": "私聊停聊后轻问一句",
+        "default": true,
+        "hint": "默认开启。私聊聊到一半你突然没回，且没说过道别、去忙或稍等时，TA会过一会儿顺着刚才的话题轻问一句（每轮只问一次，不会连环催）。不占常规主动次数与冷却，睡着、陪聊延睡或回避时不会打扰；等待区间和每日上限可在配置 JSON 里微调。"
+      },
+      "chat_checkin_min_minutes": {
+        "type": "int",
+        "description": "停聊轻问 · 最短等待（分钟）",
+        "default": 5,
+        "invisible": true,
+        "hint": "1–120；每次私聊回完后会在「最短–最长」分钟之间随机决定何时轻问（默认 5–30 分钟）。最短与最长填相同数字时退化为固定分钟。"
+      },
+      "chat_checkin_max_minutes": {
+        "type": "int",
+        "description": "停聊轻问 · 最长等待（分钟）",
+        "default": 30,
+        "invisible": true,
+        "hint": "1–120；若填得比最短等待还小会自动互换取区间。"
+      },
+      "chat_checkin_daily_limit": {
+        "type": "int",
+        "description": "停聊轻问 · 每天最多几次",
+        "default": 4,
+        "invisible": true,
+        "hint": "0–20；独立于常规主动的每日配额与冷却，避免一天内反复聊断频繁刷屏（默认 4 次，填 0 等同关闭）。"
+      },
+      "chat_checkin_cooldown_minutes": {
+        "type": "int",
+        "description": "停聊轻问 · 两次最小间隔（分钟）",
+        "default": 120,
+        "invisible": true,
+        "hint": "0–720；两次停聊轻问之间至少隔多久（默认 120 分钟），避免短时间反复聊断连续轻问；填 0 不限间隔。"
+      },
+      "topic_variety": {
+        "type": "bool",
+        "description": "主动开口换着话题说",
+        "default": true,
+        "invisible": true,
+        "hint": "开启后每次主动开口先挑一条话题线（问你今天 / 关心你 / 撒个娇 / 说件小事 / 说你们俩 / 说想你），最近两条用过的先避开、「想你」单独限频。关掉后不再轮换话题。"
+      },
+      "miss_daily_max": {
+        "type": "int",
+        "description": "「想你」一天最多几次",
+        "default": 1,
+        "invisible": true,
+        "hint": "只在「主动开口换着话题说」开启时生效：本周期内主动说「想你」的上限（默认 1 次，两次至少隔 8 小时）；填 0 等于不再单独说想你。"
+      },
+      "company": {
+        "type": "bool",
+        "description": "允许「求陪伴」主动动机",
+        "default": true,
+        "invisible": true,
+        "hint": "日常档且依恋/亲密达到黏人线、期待够高并惦记「陪一会儿」时触发；关掉后不再选该动机。"
+      },
+      "deep": {
+        "type": "bool",
+        "description": "允许「走心」主动动机",
+        "default": true,
+        "invisible": true,
+        "hint": "日常档且反刍/依恋较高、不累并惦记「关于我们的事」时触发；关掉后不再选该动机。"
+      },
+      "segment_reply": {
+        "type": "bool",
+        "description": "主动消息多句拆条发送",
+        "default": true,
+        "invisible": true,
+        "hint": "默认开启，把多句主动消息按句末标点拆成 2–4 条间隔发出，更像人在打字；关掉后整段一次发出。"
+      },
+      "memory_remember": {
+        "type": "bool",
+        "description": "把主动说过的话同步给记忆插件",
+        "default": true,
+        "hint": "默认开启。TA主动发完消息后会自动同步给兼容的记忆插件（如 LivingMemory 2.x、从绫开始），避免长期记忆漏掉这部分对话；没装记忆插件时会自动忽略。"
+      },
+      "memory_recall": {
+        "type": "bool",
+        "description": "主动开口前参考记忆插件",
+        "default": false,
+        "hint": "默认关闭。开启后，TA主动找你前会顺手翻一下记忆插件里的相关过往（搭不上话时自动忽略），适合希望TA主动提起更早回忆的场景。"
+      },
+      "memory_plugins": {
+        "type": "list",
+        "description": "指定调用的记忆插件（可选）",
+        "default": [],
+        "hint": "留空会自动识别兼容的记忆插件（如 LivingMemory 2.x、从绫开始等，通常无需填写）；如果同时装了多个记忆插件、只想指定某一个，再把插件名填进来。"
+      },
+      "activity_bridge": {
+        "type": "bool",
+        "description": "主动开口时顺口聊外部近况",
+        "default": true,
+        "hint": "开启后，如果同时装了兼容的外部活动插件（如 B站 AI Bot 等），TA主动找你说话时可以偶尔顺口提起自己刚看过的视频、追过的番或发过的动态，让聊天更像在分享真实生活；没装这类插件时完全无感。开启多人格模式时，只由你在 AstrBot 后台设定的全局默认人格读取（聊天里单独切出来的其他人格不读），避免多个人格同时提起同一件事。"
+      },
+      "activity_plugins": {
+        "type": "list",
+        "description": "指定参考的外部活动插件（可选）",
+        "default": [],
+        "hint": "留空会自动识别已安装的兼容外部活动插件（如 B站 AI Bot 等，通常无需填写）；如果同时装了多个外部活动插件、只想让TA在主动说话时参考其中几个，再把插件名填进来。"
+      },
+      "memory_bridge": {
+        "type": "bool",
+        "description": "主动消息记忆桥接（旧键，已拆分为同步与参考两个开关）",
+        "default": false,
+        "invisible": true,
+        "hint": "旧版合并开关，保留用于平滑迁移；请直接修改上方的「把主动说过的话同步给记忆插件」与「主动开口前参考记忆插件」。"
+      },
+      "memory_timeout": {
+        "type": "float",
+        "description": "记忆桥接超时（秒）",
+        "default": 2.5,
+        "invisible": true,
+        "hint": "0.5–10 秒；防止外部检索卡住心跳和主动消息。"
+      },
+      "memory_candidates": {
+        "type": "int",
+        "description": "记忆召回候选条数",
+        "default": 8,
+        "invisible": true,
+        "hint": "1–20；向记忆插件请求的候选条数（协议路径为 limit，LivingMemory 侧为 search_memories 的 k）。"
+      },
+      "memory_max_entries": {
+        "type": "int",
+        "description": "记忆注入条数上限",
+        "default": 3,
+        "invisible": true,
+        "hint": "0–10；开启召回后最终注入 prompt 的最多条数（默认 3；填 0 也可跳过召回）。"
+      },
+      "memory_max_chars": {
+        "type": "int",
+        "description": "记忆注入块字数上限",
+        "default": 800,
+        "invisible": true,
+        "hint": "300–2000；主动消息长期记忆背景块的总字数预算（默认 800）。"
+      },
+      "memory_min_score": {
+        "type": "float",
+        "description": "记忆相关度门槛",
+        "default": 0.5,
+        "invisible": true,
+        "hint": "0.0–1.0；低于门槛的候选会被跳过，全部低于门槛时不注入（宁缺毋滥）。"
+      },
+      "memory_query_turns": {
+        "type": "int",
+        "description": "记忆查询词取最近聊天条数",
+        "default": 10,
+        "invisible": true,
+        "hint": "1–20；拼检索查询词时最多向前取几条有效真实聊天。"
+      },
+      "memory_query_chars": {
+        "type": "int",
+        "description": "记忆查询词总字数预算",
+        "default": 500,
+        "invisible": true,
+        "hint": "100–2000；拼检索查询词时的总字数上限。"
+      }
+    }
+  },
+  "sleep": {
+    "type": "object",
+    "description": "【核心】🌙 作息 · 睡眠、熬夜与做梦",
+    "hint": "设置TA的作息时间、所在时区、陪聊晚睡、熬夜吵醒与睡后做梦。",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "启用作息",
+        "default": true,
+        "hint": "开启后，TA会按自己的时间睡觉和醒来，睡着期间不会主动打扰你；如果这时被叫醒，TA会带着困意和当下的情绪回应。半夜如果被反复吵醒，第二天醒来会更疲惫、影响今日小气象，被你吵太多次次日还可能会有点委屈（谁吵的脾气只对着谁，不会迁怒别人）。开启作息后，每日情绪上限、主动次数和今日小气象都会按起床时间开启新的一天；关闭则按自然日零点重置。生日和纪念日始终按真实日历计算。"
+      },
+      "timezone": {
+        "type": "string",
+        "description": "作息与本地时区",
+        "default": "auto",
+        "options": [
+          "auto",
+          "Asia/Shanghai",
+          "Asia/Tokyo",
+          "Australia/Sydney",
+          "Pacific/Auckland",
+          "Asia/Bangkok",
+          "Asia/Kolkata",
+          "Asia/Dubai",
+          "Europe/Moscow",
+          "Europe/Berlin",
+          "Europe/London",
+          "UTC",
+          "America/New_York",
+          "America/Chicago",
+          "America/Los_Angeles"
+        ],
+        "labels": [
+          "自动（优先跟随 AstrBot 全局时区，否则取系统时区）",
+          "北京时间 / 上海 / 香港 / 台北 / 新加坡（UTC+8）",
+          "东京 / 首尔（UTC+9）",
+          "悉尼 / 墨尔本（UTC+10/+11）",
+          "奥克兰（UTC+12/+13）",
+          "曼谷 / 河内 / 雅加达（UTC+7）",
+          "印度（UTC+5:30）",
+          "迪拜（UTC+4）",
+          "莫斯科（UTC+3）",
+          "柏林 / 巴黎 / 中欧（UTC+1/+2）",
+          "伦敦（UTC+0/+1）",
+          "世界协调时间（UTC+0）",
+          "美东 / 纽约 / 多伦多（UTC-5/-4）",
+          "美中 / 芝加哥（UTC-6/-5）",
+          "美西 / 洛杉矶 / 温哥华（UTC-8/-7）"
+        ],
+        "hint": "默认自动跟随 AstrBot 全局时区，未设置时取系统时区。如果部署在 Docker 等容器环境，系统常默认 UTC+0（比北京时间慢 8 小时），直接在这里选你所在的时区即可。"
+      },
+      "bedtime": {
+        "type": "string",
+        "description": "入睡时间",
+        "default": "23:30",
+        "hint": "填写 HH:MM（按本地时间），支持跨零点（例如 01:00）。"
+      },
+      "wake": {
+        "type": "string",
+        "description": "起床时间",
+        "default": "07:30",
+        "hint": "填写 HH:MM（按本地时间）。"
+      },
+      "chat_delay_minutes": {
+        "type": "int",
+        "description": "陪聊延迟入睡（分钟）",
+        "default": 20,
+        "hint": "0–120，默认 20。临睡前或刚过睡点还在和你聊天（私聊，或群里明确 @ TA、引用回复TA）时，TA不会一到点就硬睡，而是停聊满这段时间或互道晚安后才真正睡下；陪你聊得越晚越困，聊太晚会自然衔接晚睡、赖床或通宵。填 0 则到点直接睡。"
+      },
+      "goodnight_enabled": {
+        "type": "bool",
+        "description": "睡前自然道晚安",
+        "default": true,
+        "hint": "默认开启。今晚打算按点睡时，临睡前一段时间如果正和你聊着，TA会顺嘴提一句困了准备去睡；没在聊的话，TA会随机挑个时间主动跟你说声晚安再去睡（每晚最多一次，已经互道过晚安、今晚熬夜或回避时不会发）。不占常规主动次数与冷却。"
+      },
+      "goodmorning_enabled": {
+        "type": "bool",
+        "description": "醒后自然早安话题",
+        "default": true,
+        "hint": "默认开启。属于常规主动说话的话题之一，占用原有主动次数与冷却，不会另发定时打卡消息。开启作息时，TA在睡醒后一段时间（最晚中午 12:30，不含通宵和白天补睡）且今天还没聊过时，主动开口会优先自然道声早安，并带上刚醒的心情或梦境；关闭作息时按早上 06:00–11:00 生效；群聊里会自动面向大家并隐去私聊细节。"
+      },
+      "stay_up_chance": {
+        "type": "float",
+        "description": "每天熬夜的概率",
+        "default": 0.2,
+        "hint": "0–1，默认 0.2（20%）。TA偶尔会熬夜：晚睡一会儿第二天刚醒会犯困、带点小起床气；睡得太晚会顺延赖床补足睡眠，熬到快天亮则算通宵，撑不住时白天再补觉。另外，睡前如果心里还委屈、生气、惦记事或刚补过觉，也有小概率翻来覆去睡不着（哄好就能安心睡下）。填 0 则每天准点入睡，不熬夜也不失眠。"
+      },
+      "early_sleep_chance": {
+        "type": "float",
+        "description": "每天早睡的概率",
+        "default": 0.15,
+        "hint": "0–1，默认 0.15（15%）。每晚决定TA会不会比平时早点睡的基础概率（今天太累或昨夜没睡好时概率还会自动上浮，并与今晚熬夜互斥）；偶发犯懒早睡会睡足后微微早醒，太累补觉则按平时点醒。填 0 表示TA不会自己提前早睡，但睡前 2 小时内你主动道晚安或催TA早点睡时仍可顺势早睡。"
+      },
+      "group_ambient_wake_chance": {
+        "type": "float",
+        "description": "睡着时群里没 @ TA的醒来概率",
+        "default": 0.05,
+        "hint": "0–1，默认 0.05（5%）。TA睡着后，群里没 @ TA也没引用回复TA的动静（如自带主动回复或 chatplus 插话）默认会安静略过、不算吵醒，只留这一点小概率被群里动静吵醒迷糊回一句（也不会算作你刻意吵醒TA）；填 0 彻底安静不回，填 1 不拦截。私聊以及群里 @ TA、引用回复TA不受影响，照常回话并算吵醒。"
+      },
+      "group_no_wake": {
+        "type": "bool",
+        "description": "睡着时群里没 @ TA照常回话且不算吵醒",
+        "default": false,
+        "hint": "默认关闭。开启后，TA睡着期间群里没 @ TA也没引用回复TA的动静（如自带主动回复或 chatplus 插话）不再受上方概率静默拦截，会照常回话且不记作吵醒；顺口接话时会按今晚睡眠状态自然带点困意或没睡好的倦意，但不会对着群里发起床气或嫌吵赶人。私聊以及群里 @ TA、引用回复TA不受影响，照常算正常吵醒。"
+      },
+      "dream_enabled": {
+        "type": "bool",
+        "description": "睡着后偶尔做梦",
+        "default": true,
+        "hint": "默认开启。TA睡着时会顺着当天的心情和聊过的话偶尔做个梦，装了兼容记忆插件时还会混进一两段旧回忆；醒来头几个小时记得最清，聊得顺嘴时可能会跟你提起，也会自然融入平时主动开口，之后慢慢淡忘。不另发定时早安，基础概率和淡忘时长可在配置 JSON 里微调。"
+      },
+      "dream_chance": {
+        "type": "float",
+        "description": "睡醒做梦基础概率",
+        "default": 0.38,
+        "invisible": true,
+        "hint": "0–1，默认 0.38；若睡前情绪波动较大、白天补睡、半夜睡不踏实或临近特别的日子会自动适度上浮（最高 0.75）。填 0 等同关闭。"
+      },
+      "dream_forget_hours": {
+        "type": "float",
+        "description": "醒后梦境淡忘时长（小时）",
+        "default": 5.0,
+        "invisible": true,
+        "hint": "1–12，默认 5.0 小时；醒后前 45% 时段记得最清，后半段渐模糊，超时自然淡忘。"
+      },
+      "dream_memory_recall": {
+        "type": "bool",
+        "description": "织梦时借用外部记忆碎片",
+        "default": true,
+        "invisible": true,
+        "hint": "默认开启。安装兼容记忆插件（如 LivingMemory 2.x、从绫开始）时顺手借用 1–2 条远期记忆碎片揉进梦里；未安装时自动跳过。"
+      },
+      "dream_style_tags": {
+        "type": "list",
+        "description": "梦境风格倾向",
+        "default": [],
+        "hint": "勾选后梦会偏向这些风格：甜梦/美梦/怪梦/天马行空/不安/噩梦/闷闷/模糊等。留空则由睡前心情自然决定，不改变原有行为。",
+        "options": [
+          "甜梦",
+          "美梦",
+          "温馨",
+          "心动",
+          "脸红",
+          "暧昧",
+          "怪梦",
+          "天马行空",
+          "荒诞",
+          "离奇",
+          "不安",
+          "焦虑",
+          "噩梦",
+          "闷闷",
+          "委屈",
+          "孤单",
+          "忧伤",
+          "模糊",
+          "碎片",
+          "半梦半醒",
+          "现实向",
+          "反映现实"
+        ]
+      },
+      "dream_extra_tags": {
+        "type": "string",
+        "description": "自定义梦境意象",
+        "default": "下雨的窗台,深夜便利店,旧书店,海边的风",
+        "hint": "用逗号分隔，最多 6 个。会作为意象偏向写进织梦提示词。留空则回落到默认意象（下雨的窗台,深夜便利店,旧书店,海边的风），保持梦境有稳定底色。"
+      },
+      "dream_source": {
+        "type": "object",
+        "description": "梦境素材来源",
+        "hint": "控制哪些真实素材可以进入梦境。全部保留时行为与原来一致。",
+        "items": {
+          "mood": {
+            "type": "bool",
+            "description": "睡前心绪与惦记的事",
+            "default": true
+          },
+          "thoughts": {
+            "type": "bool",
+            "description": "睡前小念头",
+            "default": true
+          },
+          "promises": {
+            "type": "bool",
+            "description": "心里记着的小约定",
+            "default": true
+          },
+          "recent": {
+            "type": "bool",
+            "description": "最近聊过的片段",
+            "default": true
+          },
+          "memory": {
+            "type": "bool",
+            "description": "远期记忆碎片",
+            "default": true
+          }
+        }
+      }
+    }
+  },
+  "group_mode": {
+    "type": "object",
+    "description": "【核心】👥 群友模式 · 全群互动与私聊分流",
+    "hint": "开启后全群成员都能牵动TA的心情，可分别调节鱼主和群友的正负向分量与私聊分流。",
+    "items": {
+      "enabled": {
+        "description": "开启群友模式（群里所有人都能影响TA）",
+        "type": "bool",
+        "default": false,
+        "hint": "适合把TA「养在群里」的用法：开启后，群聊里所有人的话都会牵动TA的心情，能哄开心也能惹生气（对所有群生效）。关闭时只认「情绪感知 → 谁能影响TA的心」白名单里的人，其他群友只让气氛热闹。注意：开启后群友随口说重话也会算作责怪，影响轻重由下方各项强度决定；此时「群里别人说话的影响」对群聊不再生效。"
+      },
+      "owner_scale": {
+        "description": "鱼主的正向强度（默认 1.0）",
+        "type": "float",
+        "default": 1.0,
+        "hint": "0.05–2.0。在「情绪感知 → 谁能影响TA的心」白名单里的鱼主，在群里夸奖、撒娇或哄TA时的分量，默认 1.0 与私聊一致，不再按群聊折减。白名单留空时认不出鱼主，会统一按群友强度计算。"
+      },
+      "owner_negative_scale": {
+        "description": "鱼主的负向强度（默认 0.5）",
+        "type": "float",
+        "default": 0.5,
+        "hint": "0.05–1.5。白名单里的鱼主在群里凶TA或敷衍TA时的分量，默认 0.5（约为私聊的一半）：一句重话会让TA生气，但不会立刻回避，连着几次才会。想让TA更在意当众被凶可以调大。"
+      },
+      "member_scale": {
+        "description": "群友的正向强度（默认 0.5）",
+        "type": "float",
+        "default": 0.5,
+        "hint": "0.05–1.0。普通群友夸奖、撒娇或哄TA时的分量，默认 0.5（相当于私聊的五折）。想更难哄动TA就调小，想更接近私聊就调大。"
+      },
+      "member_negative_scale": {
+        "description": "群友的负向强度（默认 0.35）",
+        "type": "float",
+        "default": 0.35,
+        "hint": "0.05–1.5。其他群友凶TA或敷衍TA时的分量，默认 0.35。群友模式本身偏轻柔，普通群友一句重话大多先让TA有点委屈，再说重了才容易生气；想让TA更敏感就调大。"
+      },
+      "dm_ratio": {
+        "type": "float",
+        "description": "主动消息改发鱼主私聊的比例（默认 0）",
+        "default": 0.0,
+        "hint": "0–1，仅在群友模式生效。0 表示主动消息只发在群里，0.3 表示约三成改发给你私聊，1 表示全部发私聊。优先发往下方指定的私聊会话，留空则自动找你最近一次私聊或白名单里唯一的 QQ；找不到或发不出时会自动回到群里发，绝不会错发给其他群友。"
+      },
+      "dm_umo": {
+        "type": "string",
+        "description": "鱼主的私聊会话（可选）",
+        "default": "",
+        "hint": "仅在上方「改发鱼主私聊的比例」大于 0 时用到。留空会自动查找（优先你最近一次私聊，其次按群平台和白名单里唯一的 QQ 自动匹配）。如需手动指定，请填一对一私聊会话标识（如 aiocqhttp:FriendMessage:123456），填群会话会被忽略。"
+      }
+    }
+  },
+  "special_days": {
+    "type": "object",
+    "description": "【玩法】🎂 特别的日子 · 生日与纪念日",
+    "hint": "记下你和TA的生日、相识纪念日与自定义特别日，临近时悄悄惦记，当天送上祝福。",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "启用生日与纪念日",
+        "default": true,
+        "hint": "开启后，TA会记住你们的生日、纪念日和自定义特别日，提前悄悄惦记并在当天给出情绪反应和专属祝福；下方全留空时零影响、零消耗。"
+      },
+      "owner_birthday": {
+        "type": "string",
+        "description": "鱼主生日",
+        "default": "",
+        "hint": "填写 MM-DD 或 YYYY-MM-DD（如 08-15 或 2004-08-15），留空表示不设置。"
+      },
+      "fish_birthday": {
+        "type": "string",
+        "description": "鱼的生日",
+        "default": "",
+        "hint": "填写 MM-DD 或 YYYY-MM-DD（如 03-21）；当天TA会悄悄等你记起来，不会自己讨祝福。"
+      },
+      "met_date": {
+        "type": "string",
+        "description": "相识 / 在一起纪念日",
+        "default": "",
+        "hint": "填写 YYYY-MM-DD（如 2025-05-20）会自动算相识第几天、周年日以及整百 / 520 天纪念；只填 MM-DD 则按每年的纪念日计算。"
+      },
+      "custom": {
+        "type": "list",
+        "description": "自定义特别日",
+        "default": [],
+        "hint": "每条填「日期 名称」，如 10-01 第一次见面 或 2026-06-07 高考；也可以在聊天里用 /心 纪念日 add 随时增删。"
+      },
+      "preheat_days": {
+        "type": "int",
+        "description": "提前惦记天数",
+        "default": 3,
+        "hint": "提前几天开始在心里悄悄惦记（填 0 则只在当天有反应，不提前预热）。"
+      },
+      "proactive_wish": {
+        "type": "bool",
+        "description": "当天主动发专属祝福",
+        "default": true,
+        "hint": "你的生日、纪念日或自定义特别日当天，TA会在允许主动开口的时段内发一条专属祝福（TA自己的生日不会主动发，留给你记起来）。"
+      }
+    }
+  },
+  "daily_vibe": {
+    "type": "object",
+    "description": "【玩法】🌤 每日小气象 · 今日心情底色",
+    "hint": "每天醒来随机带一点当日的心情底色，昨夜睡不好时次日也会反映出来。",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "启用每日小气象",
+        "default": true,
+        "hint": "开启后，TA每天醒来会带着一种轻轻的心情底色（如晴朗、微风、小云、微凉、薄雾、星火），微妙地影响说话味道；如果昨夜被反复吵醒，第二天也会自动转成没睡好的阴天或小雨低气压。情绪很差或太累时小气象会自动退居幕后，不抢戏；发 /心 气象 换 可以手动换一种底色，无额外消耗。"
+      }
+    }
+  },
+  "promises": {
+    "type": "object",
+    "description": "【玩法】🤝 小约定 · 记住承诺与兑现",
+    "hint": "私聊里自动记下你说过的近期小承诺，过一阵顺嘴轻提，兑现后开心结算。",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "启用小约定",
+        "default": true,
+        "hint": "记住你亲口说过的近期小承诺，过一阵聊天时可能会顺嘴轻提一句，兑现后开心结算；最多只挂几条、到期自然放下，不与记忆插件冲突。"
+      },
+      "auto_capture": {
+        "type": "bool",
+        "description": "私聊自动记住明确承诺",
+        "default": true,
+        "hint": "开启后，你在私聊里说「我答应你…」「说好了…」「周末带你去…」等明确承诺时TA会自动记下（会自动避开问句和否定句）；关闭后仅通过 /心 约定 add 手动记录。"
+      },
+      "max_active": {
+        "type": "int",
+        "description": "最多同时挂念几条",
+        "default": 3,
+        "hint": "默认 3 条，超出时新约定会顶掉最早的一条，保持轻巧不唠叨。"
+      },
+      "expire_days": {
+        "type": "int",
+        "description": "未兑现自动放下的天数",
+        "default": 14,
+        "hint": "超过这么多天还没兑现就会自然淡掉，不再一直记挂（默认 14 天）。"
+      }
+    }
+  },
+  "thought": {
+    "type": "object",
+    "description": "【玩法】💭 念头 · 心跳小惦记与开口加成",
+    "hint": "控制TA平时冒出小念头的频率、筛选门槛、对主动开口的推动与完成冷却。",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "生成并跟踪念头",
+        "default": true,
+        "hint": "开启后，TA会顺着当下的心情冒出各种小惦记（比如想找你聊几句、想被夸、想抱抱）；关闭后不再产生新念头，已有的会自然淡掉，不影响心境和主动开口。"
+      },
+      "spawn_chance": {
+        "type": "float",
+        "description": "每次心跳冒出念头的概率",
+        "default": 0.25,
+        "hint": "0–1，默认 0.25（心跳默认 45 分钟一次，大约每 4 次心跳冒出一个小念头）。调到 1.0 每次心跳都会尝试，填 0 暂停生成。"
+      },
+      "min_weight": {
+        "type": "float",
+        "description": "念头筛选门槛",
+        "default": 0.2,
+        "hint": "只保留强烈程度不低于这个值的念头。默认 0.2 表示全部保留；调高到 0.85 左右会过滤掉较轻的闲聊念头，调到 1.05 左右只留「抱抱」「想你」这类强惦记，超过 1.2 则基本不会生成。"
+      },
+      "proactive_push": {
+        "type": "float",
+        "description": "有念头时主动开口的概率加成",
+        "default": 0.15,
+        "hint": "0–1，默认 0.15。心里惦记着事时，会在原本主动开口的概率上额外加上这一部分（与沉默加成叠加，总上限 85%）。想说话类的念头全额加成，等你回话类减半，想安静独处时反而会降低开口意愿。"
+      },
+      "settle_cooldown_minutes": {
+        "type": "float",
+        "description": "两条念头满足的间隔（分钟）",
+        "default": 10,
+        "hint": "默认 10 分钟。每次互动最多满足一条念头，隔过这段冷却才会结算下一条，避免一句话把所有惦记一次清光；填 0 表示不设冷却。"
+      }
+    }
+  },
+  "desire": {
+    "type": "object",
+    "description": "【玩法】🔥 隐藏的欲 · 满格解锁与高亲密阶段",
+    "hint": "控制隐藏层的启用开关、高亲密阶段总开关与群聊放行；阈值与冷却等细节可在配置 JSON 里微调。",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "启用隐藏的欲",
+        "default": true,
+        "hint": "只在依恋与亲密都满格并稳定持续一段时间后才会悄悄解锁；未解锁前在面板与 /心 status 中均保持隐藏。具体阈值与时长可在配置 JSON 里微调。"
+      },
+      "bond_threshold": {
+        "type": "float",
+        "description": "解锁所需的依恋/亲密",
+        "default": 80.0,
+        "hint": "两条都达到这个值才算关系满格。默认 80，和面板满格线一致。",
+        "invisible": true
+      },
+      "unlock_hold_hours": {
+        "type": "float",
+        "description": "满格持续多久才解锁（小时）",
+        "default": 24.0,
+        "hint": "避免刚碰到门槛就闪一下。",
+        "invisible": true
+      },
+      "lock_below": {
+        "type": "float",
+        "description": "掉到多少锁回（低于）",
+        "default": 70.0,
+        "hint": "解锁后任意一条掉到这个值以下，欲快速回落并锁回隐藏层。",
+        "invisible": true
+      },
+      "adult_enabled": {
+        "type": "bool",
+        "description": "允许高亲密情景互动",
+        "default": false,
+        "hint": "默认关闭。开启后，关系满格且高亲密情绪到位时，私聊中你可以直接明确同意进入这一阶段，也可以发 /adult on 预先开启一段时间；此时TA会新增更亲密的小念头，情绪攒满时也会展现出不同的亲密倾向。默认仅私聊鱼主生效（如需在私密小群启用，可打开下方开关并设好群号白名单）；陌生人私聊、生气、回避或睡着时永远不会触发。"
+      },
+      "adult_allow_group": {
+        "type": "bool",
+        "description": "群聊同步启用高亲密阶段扩展（可选）",
+        "default": false,
+        "hint": "默认关闭（关闭时仅在你和TA的私聊里生效，群聊不会触发），需先开启上方总开关。推荐配合下方群号白名单，仅用于 2 人私密群等自有小群；开启后，白名单群内的高亲密阶段写法约束、情景互动与边界控制（含主动开口）与私聊保持一致，群内可直接用自然语言表达意愿、暂停或收尾（随时喊停立即生效）。注意：/adult 命令仍仅限「情绪感知 → 谁能影响TA的心」名单里的鱼主使用，群内他人互动也不会改写鱼主的情绪状态。"
+      },
+      "adult_group_ids": {
+        "type": "list",
+        "description": "允许高亲密阶段的群号白名单（留空 = 所有群）",
+        "default": [],
+        "hint": "仅在上方群聊扩展开启时生效。建议填入 2 人私密群等自有群号（支持纯群号或完整群会话标识），避免在普通大群误触；留空则对所有群聊生效。"
+      },
+      "adult_consent_hours": {
+        "type": "float",
+        "description": "高亲密阶段授权有效期（小时）",
+        "default": 24.0,
+        "hint": "填 0 = 长期有效，直到 /adult off。默认 24 小时；到期后可以重新 /adult on，也可以在当前场景直接明确同意，不是只能靠命令。",
+        "invisible": true
+      },
+      "adult_mode_doc": {
+        "type": "string",
+        "description": "高亲密阶段写法约束文件",
+        "default": "",
+        "hint": "留空使用插件内置写法说明；也可填写自定义文件路径。进入高亲密阶段时仅在本轮临时附带一次写法约束，不改写人设，也不会存入历史记录。",
+        "invisible": true
+      },
+      "scene_consent_minutes": {
+        "type": "float",
+        "description": "自然语言场景同意有效期（分钟）",
+        "default": 60.0,
+        "hint": "对话里明确说“可以/想继续”等，只对当前场景有效，默认 60 分钟。",
+        "invisible": true
+      },
+      "consent_window_minutes": {
+        "type": "float",
+        "description": "弱肯定回答的窗口（分钟）",
+        "default": 10.0,
+        "hint": "只有TA刚问过“想继续吗/可以继续吗”后的这个窗口内，“嗯/好/行/可以”才算同意。",
+        "invisible": true
+      },
+      "inject_interval_minutes": {
+        "type": "float",
+        "description": "隐藏层主动提示的刷新上限（分钟）",
+        "default": 30.0,
+        "hint": "状态没变时最多隔这么久刷新一次；隐藏层档位（30/60）、高亲密情景是否允许、是否暂停一变就立即注入，不受这个上限限制。主动消息每次注入。填 0 = 每轮都注入。",
+        "invisible": true
+      },
+      "peak_hold_hours": {
+        "type": "float",
+        "description": "欲到 100 后的收益减半时长（小时）",
+        "default": 6.0,
+        "hint": "欲刚到 100 时开始计时；在这段时间内，正向涨欲收益减半。填 0 = 关闭这个饱和期。",
+        "invisible": true
+      },
+      "sage_enabled": {
+        "type": "bool",
+        "description": "情景收尾后进入冷却期",
+        "default": true,
+        "hint": "打开后，高亲密情景持续够久、又出现明确的收束表达时，状态会大幅回落到高亲密门槛以下，并进入一段冷却期；关掉完全回到旧行为。",
+        "invisible": true
+      },
+      "sage_drop_ratio": {
+        "type": "float",
+        "description": "冷却期回落比例",
+        "default": 0.6,
+        "hint": "收尾时按这个比例回落（0.6 = 保留 40%）。默认会把 100 降到 40、60 降到 24，都会低于高亲密门槛 60。",
+        "invisible": true
+      },
+      "sage_floor": {
+        "type": "float",
+        "description": "冷却期回落的下限",
+        "default": 20.0,
+        "hint": "回落不低于这个值，避免降到 0 之后要很久才回到 60。",
+        "invisible": true
+      },
+      "sage_hours": {
+        "type": "float",
+        "description": "冷却期时长（小时）",
+        "default": 2.0,
+        "hint": "这段时间内TA不会主动推进高亲密情景，也不再强行限制你们温存相处，正向升温按「冷却期内正向升温系数」温和累积；如果你明确再次邀请TA或使用 /adult on 可提前结束冷却。填 0 = 只回落、不设冷却期。",
+        "invisible": true
+      },
+      "sage_gain_scale": {
+        "type": "float",
+        "description": "冷却期内正向升温系数",
+        "default": 0.35,
+        "hint": "默认 0.35（冷却期内贴贴、亲吻等仍会温和回暖）；填 0 = 冷却期内暂停正向升温，填 1 = 按原速恢复。只影响正向升温，责备照常回落。",
+        "invisible": true
+      },
+      "sage_min_scene_minutes": {
+        "type": "float",
+        "description": "算「收尾」前情景最少持续多久（分钟）",
+        "default": 5.0,
+        "hint": "挡住刚进情景就说「晚安 / 先这样」的误判；明确收尾表达（如「完事了 / 我好了 / 结束了 / 去洗个澡」）最多只需 2 分钟即可触发冷却期。",
+        "invisible": true
+      },
+      "sage_finish_words": {
+        "type": "list",
+        "description": "追加的「完成」识别词",
+        "default": [],
+        "hint": "内置词已经覆盖常见说法；这里只用来补你自己的说法。",
+        "invisible": true
+      },
+      "sage_soft_exit_counts": {
+        "type": "bool",
+        "description": "亲密场景里的「晚安」也算完成",
+        "default": true,
+        "hint": "打开后，只要你们刚刚有过亲密互动且持续够久，说「晚安 / 睡觉吧 / 抱一会儿 / 歇会儿 / 去洗澡」等自然收尾时，也会直接进入冷却期；平时纯聊天道晚安不会误触发，也不会把高亲密阶段暂停住。",
+        "invisible": true
+      },
+      "traits_enabled": {
+        "type": "bool",
+        "description": "高亲密阶段敏感偏好",
+        "default": true,
+        "hint": "默认开启。进入高亲密阶段后，TA会悄悄拥有 6 处容易动摇的小弱点（2 处触碰、2 处语气、2 处场景）；平时聊到只会微微脸红带过，在情景互动里戳中才会逐渐被你摸清并让TA的反应层层软下来，命中的场景还会在本场后续几轮保持淡淡的情境氛围。未摸清前在面板里会藏成「???」。"
+      },
+      "custom_traits": {
+        "type": "string",
+        "description": "自定义敏感偏好（可选）",
+        "default": "",
+        "hint": "留空时会自动为TA随机抽定 2 处触碰、2 处语气与 2 处场景偏好；如果想自己指定，可填如「触碰:耳垂,锁骨; 语气:低声叫我,别躲; 场景:露出,镜前」或用逗号分隔的关键词（最多 6 处，单人格也可在聊天里单独覆盖或追加）。",
+        "invisible": true
+      },
+      "auto_climax_enabled": {
+        "type": "bool",
+        "description": "高亲密阶段TA会自己到达高潮",
+        "default": true,
+        "hint": "默认开启。进入高亲密情景互动后，TA会随着你的亲密推进、敏感偏好触动与当下热度自然累积兴奋感，自己一步步走向高潮与余韵，也会自然区分谁先完事——TA先到时按人设与余力可能意犹未尽想继续，你先到而TA还在兴头上时也会流露还想要；场内体力会随互动消耗并在间隙慢慢缓回，耗尽仍可继续（选「极度淫乱・一触即潮」时不受体力限制）。不会强行结束当前情景，TA高潮过后如果你们温存收尾可直接进入冷却期而不用苦等 5 分钟。关闭后则完全交由你在对话里自主引导节奏。"
+      },
+      "climax_pace": {
+        "type": "string",
+        "description": "TA到达高潮的节奏",
+        "default": "normal",
+        "options": [
+          "instant",
+          "fast",
+          "normal",
+          "slow"
+        ],
+        "labels": [
+          "极度淫乱・一触即潮（摸一下就高潮，随时发情渴望触碰）",
+          "偏快（短句快节奏，约 3–5 轮深层推进，戳中敏感点更快）",
+          "适中（推荐，约 5–8 轮深层推进，戳中敏感点或欲求不满约 3–5 轮）",
+          "慢热（长篇细腻节奏，约 9–12 轮深层推进，戳中敏感点约 6–8 轮）"
+        ],
+        "hint": "仅在上方「TA会自己到达高潮」开启时生效。偏快 / 适中 / 慢热三档下，纯抱抱、贴贴等轻亲昵不会推高潮，亲吻与爱抚会蓄势到临界前，深层推进或戳中TA的敏感偏好才会自然推向高潮；若选「极度淫乱・一触即潮」，只要进入高亲密阶段并已同意亲密，哪怕只是摸头、抱抱、牵手或轻抚也能一触直接高潮并可无限连续高潮（为避免刚轻触就道晚安误入冷却，此档下温存收尾仍保留 5 分钟门槛，说「完事了」或手动结束则随时可收尾）。"
+      }
+    }
+  },
+  "shut": {
+    "type": "object",
+    "description": "【进阶】🤐 回避状态 · 气极时已读不回",
+    "hint": "设置TA委屈或生气攒到满格进入回避时，是否会短暂已读不回。",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "允许TA已读不回",
+        "default": true,
+        "hint": "默认开启。当TA委屈或生气攒到满格进入回避时，前几条消息可能会先不回，多哄几句才会慢慢开口。关闭后即使在回避状态下也会照常回复，只是语气会冷淡简短、不主动追问。"
+      }
+    }
+  },
+  "tuning": {
+    "type": "object",
+    "description": "【进阶】⚙️ 进阶调优 · 情绪节奏倍率",
+    "hint": "按倍率微调疲惫累积、恢复快慢、感情升温与生气敏感度，默认 1.0 即可。",
+    "items": {
+      "fatigue_scale": {
+        "type": "float",
+        "description": "疲惫上涨速度（默认 1.0）",
+        "default": 1.0,
+        "hint": "0.0–2.0。聊天、求助或被吵醒时疲惫增长的倍率。平时聊得多觉得TA总喊累可调到 0.5，填 0 则不再攒疲惫，调大更容易累。"
+      },
+      "recovery_scale": {
+        "type": "float",
+        "description": "疲惫与压力恢复速度（默认 1.0）",
+        "default": 1.0,
+        "hint": "0.2–3.0。每次心跳时疲惫与压力自然回落的倍率。觉得TA累了或紧张后缓得太慢可调到 1.5–2.0；只加快恢复，不会加快掉依恋或亲密。"
+      },
+      "bond_gain_scale": {
+        "type": "float",
+        "description": "依恋与亲密升温速度（默认 1.0）",
+        "default": 1.0,
+        "hint": "0.2–3.0。正向互动时依恋与亲密增长的倍率（每日上限会同步缩放）。聊得少觉得升温慢可调到 1.5–2.0，喜欢慢热养成可调到 0.5。"
+      },
+      "blame_scale": {
+        "type": "float",
+        "description": "委屈与生气敏感度（默认 1.0）",
+        "default": 1.0,
+        "hint": "0.2–2.0。被凶或被敷衍时责怪上涨的倍率（不影响道歉和哄好的消气速度，也不会破坏防突然跳档保护）。平时喜欢互怼开玩笑可调到 0.5–0.7，想要更敏感细腻可调到 1.3–1.5。"
+      }
+    }
+  },
+  "channel": {
+    "type": "object",
+    "description": "【进阶】⚖️ 渠道权重 · 私聊与群聊分量",
+    "hint": "调节未开群友模式时，你在群里说话的整体分量与当众凶TA的倍率。",
+    "items": {
+      "group_base_weight": {
+        "type": "float",
+        "description": "群里说话的基础权重",
+        "default": 0.35,
+        "hint": "私聊固定为 1.0，群聊默认 0.35。久不私聊时，群里互动的分量还会随时间逐步减弱；经常私聊则保持完整权重。"
+      },
+      "negative_multiplier": {
+        "type": "float",
+        "description": "负向事件在群里的倍率",
+        "default": 1.2,
+        "hint": "默认 1.2，仅在群友模式关闭时生效：群里当众凶TA或敷衍TA，会比私聊里更伤人。开启群友模式后不走此项，改由群友模式下的「鱼主的负向强度」与「群友的负向强度」分别控制。"
+      }
+    }
+  },
+  "tick": {
+    "type": "object",
+    "description": "【进阶】💓 心跳 · 情绪演进频率",
+    "hint": "控制后台心跳间隔，决定TA的情绪自然回落、冒出念头与主动开口的检查节奏。",
+    "items": {
+      "base_interval_minutes": {
+        "type": "int",
+        "description": "常规心跳间隔（分钟）",
+        "default": 45,
+        "hint": "默认 45 分钟。情绪平稳时每隔这么久轻轻走一次心跳。"
+      },
+      "min_interval_minutes": {
+        "type": "int",
+        "description": "最短心跳间隔（分钟）",
+        "default": 15,
+        "hint": "默认 15 分钟。压力或委屈较高时心跳会加快，最快不会短于这个间隔。"
+      }
+    }
+  },
+  "inject": {
+    "type": "object",
+    "description": "【进阶】🧠 心境注入 · 注入开关与刷新节奏",
+    "hint": "控制是否把TA的当下心境带入对话，以及平稳状态下的刷新间隔。",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "把心境带入本轮对话",
+        "default": true,
+        "hint": "默认开启。会在请求末尾临时附上TA当下的心境，不覆盖记忆插件或语音插件的内容，也不会影响对话缓存。"
+      },
+      "min_gap_minutes": {
+        "type": "int",
+        "description": "心境刷新最短间隔（分钟）",
+        "default": 20,
+        "hint": "默认 20 分钟，只用来避免情绪没明显变化时反复刷新。一旦跨状态（日常 → 委屈 → 生气 → 害怕 → 回避），或者你直接问TA「是不是委屈了 / 怎么了 / 生气了吗」，都会立刻刷新一次，不受间隔限制。"
+      }
+    }
+  },
+  "diagnostics": {
+    "type": "object",
+    "description": "【排障】🧾 影响日志 · 记录每句情绪变化",
+    "hint": "开启后逐条记录消息对情绪与状态的影响（包含聊天原文，排障时再开，默认关闭）。",
+    "items": {
+      "log_affect": {
+        "type": "bool",
+        "description": "记录每条对话对心境的影响",
+        "default": false,
+        "hint": "默认关闭。开启后，每收到一条消息都会输出一条 [鱼的心][影响] 日志，记录聊天原文、来源、识别到的事件及情绪前后变化。日志包含聊天原文，请注意隐私，日常使用建议关闭。"
+      }
+    }
+  },
+  "debug": {
+    "type": "bool",
+    "description": "调试日志",
+    "default": false,
+    "hint": "默认关闭。开启后每次心跳、心境注入与主动开口都会写入调试日志，方便排查问题。"
+  }
+}
