@@ -244,6 +244,34 @@
       <span class="settings-status" id="dreamStatus"></span>
     </div>
   </div>
+
+  <div class="settings-head">
+    <h2>🌱 人生档案</h2>
+    <p>填出生日期后，TA 会按真实年龄经历小学、中学、高中、大学、工作等阶段，并自动同步给自拍工作台的日程模式。留空则不启用。</p>
+  </div>
+  <div class="settings-card">
+    <div class="settings-field">
+      <label class="source-row"><span>启用人生档案（按年龄自动成长）</span><input type="checkbox" id="lifeEnabled" /></label>
+    </div>
+    <div class="settings-field">
+      <div class="settings-label">出生日期 <span>格式 YYYY-MM-DD，如 2005-03-21；只填月日无法计算年龄</span></div>
+      <input type="date" id="lifeBirthDate" class="settings-input" />
+    </div>
+    <div class="settings-field">
+      <div class="settings-label">成长节点 <span>点选预设或手动添加，可单独删除；留空按默认年龄线走</span></div>
+      <div class="extra-presets" id="lifePresets"><span class="extra-presets-label">常用节点</span></div>
+      <div class="extra-tag-list" id="lifeEventList"></div>
+      <div class="extra-tag-add">
+        <input type="text" id="lifeEventInput" class="settings-input" placeholder="如：上大学:18 或 结婚:2032-05-20" />
+        <button type="button" class="extra-add-btn" id="lifeEventAdd">新增</button>
+      </div>
+      <div class="settings-hint" id="lifeSnapshot"></div>
+    </div>
+    <div class="settings-actions">
+      <button type="button" class="primary-btn" id="lifeSave">保存档案</button>
+      <span class="settings-status" id="lifeStatus"></span>
+    </div>
+  </div>
 </section>
 
 <div class="wp-backdrop" id="wpBackdrop" hidden></div>
