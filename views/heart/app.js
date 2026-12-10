@@ -15,6 +15,13 @@
   const API_IDENTITY = "identity";
   const API_DREAM_CONFIG = "dream-config";
   const DREAM_EXTRA_TAGS_DEFAULT = "下雨的窗台,深夜便利店,旧书店,海边的风";
+  // 自定义意象预设：点选即加入列表，和手新增走同一套增删逻辑
+  const DREAM_EXTRA_PRESETS = [
+    "仙侠", "妖魔鬼怪", "温暖和平", "现代", "未来", "温馨日常",
+    "下雨的窗台", "深夜便利店", "旧书店", "海边的风",
+  ];
+  const DREAM_EXTRA_MAX = 6;
+  let DREAM_EXTRA_TAGS = [];
   const PERSONA_STORAGE_KEY = "fish_heart.selected_persona_id";
   const WP_MAX_BYTES = 4 * 1024 * 1024;
   const WP_MAX_EDGE = 1920;
@@ -2023,8 +2030,11 @@
           wrap.appendChild(b);
         });
       }
-      const extra = $("dreamExtraTags");
-      if (extra) extra.value = String(data.extra_tags || "") || DREAM_EXTRA_TAGS_DEFAULT;
+      // 自定义意象：字符串回落默认后拆成条目，走增删列表
+      const extraRaw = String(data.extra_tags || "") || DREAM_EXTRA_TAGS_DEFAULT;
+      DREAM_EXTRA_TAGS = extraRaw.split(/[,，、]/).map(s => s.trim()).filter(Boolean).slice(0, DREAM_EXTRA_MAX);
+      renderExtraPresets();
+      renderExtraTags();
       const src = (data.source && typeof data.source === "object") ? data.source : {};
       document.querySelectorAll("#view-settings [data-source]").forEach(function (cb) {
         const k = cb.dataset.source;
@@ -2037,6 +2047,67 @@
     }
   }
 
+  // ---------- 自定义意象：预设点选 + 增删列表 ----------
+  function renderExtraPresets() {
+    const box = $("dreamExtraPresets");
+    if (!box) return;
+    box.querySelectorAll(".extra-preset-btn").forEach(el => el.remove());
+    DREAM_EXTRA_PRESETS.forEach(function (tag) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "extra-preset-btn";
+      b.textContent = tag;
+      b.dataset.tag = tag;
+      b.addEventListener("click", () => addExtraTag(tag));
+      box.appendChild(b);
+    });
+  }
+
+  function renderExtraTags() {
+    const list = $("dreamExtraList");
+    if (!list) return;
+    list.replaceChildren();
+    if (!DREAM_EXTRA_TAGS.length) {
+      const hint = document.createElement("span");
+      hint.className = "extra-empty";
+      hint.textContent = "暂无意象，点选上方风格或手动新增";
+      list.appendChild(hint);
+      return;
+    }
+    DREAM_EXTRA_TAGS.forEach(function (tag, idx) {
+      const chip = document.createElement("span");
+      chip.className = "extra-chip";
+      const text = document.createElement("span");
+      text.textContent = tag;
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "extra-chip-del";
+      del.setAttribute("aria-label", "删除 " + tag);
+      del.textContent = "×";
+      del.addEventListener("click", () => removeExtraTag(idx));
+      chip.appendChild(text);
+      chip.appendChild(del);
+      list.appendChild(chip);
+    });
+  }
+
+  function addExtraTag(raw) {
+    const tag = String(raw || "").trim().replace(/^[,，、]+|[,，、]+$/g, "").slice(0, 30);
+    if (!tag) return;
+    if (DREAM_EXTRA_TAGS.includes(tag)) { toast("这个意象已经有了"); return; }
+    if (DREAM_EXTRA_TAGS.length >= DREAM_EXTRA_MAX) { toast("最多 " + DREAM_EXTRA_MAX + " 个意象"); return; }
+    DREAM_EXTRA_TAGS.push(tag);
+    renderExtraTags();
+    const input = $("dreamExtraInput");
+    if (input) input.value = "";
+  }
+
+  function removeExtraTag(idx) {
+    if (idx < 0 || idx >= DREAM_EXTRA_TAGS.length) return;
+    DREAM_EXTRA_TAGS.splice(idx, 1);
+    renderExtraTags();
+  }
+
   async function saveDreamConfig() {
     const status = $("dreamStatus");
     const btn = $("dreamSave");
@@ -2046,7 +2117,7 @@
       if (!VIEW || typeof VIEW.apiPost !== "function") throw new Error("当前环境不支持保存配置");
       const tags = Array.from(document.querySelectorAll("#dreamStyleTags .dream-tag.on"))
         .map(b => b.dataset.tag).filter(Boolean);
-      const extra = ($("dreamExtraTags") && $("dreamExtraTags").value) || "";
+      const extra = DREAM_EXTRA_TAGS.slice();
       const source = {};
       document.querySelectorAll("#view-settings [data-source]").forEach(function (cb) {
         source[cb.dataset.source] = !!cb.checked;
@@ -2070,6 +2141,12 @@
     });
     const save = $("dreamSave");
     if (save) save.addEventListener("click", saveDreamConfig);
+    const add = $("dreamExtraAdd");
+    if (add) add.addEventListener("click", () => addExtraTag(($("dreamExtraInput") || {}).value));
+    const input = $("dreamExtraInput");
+    if (input) input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" || e.keyCode === 13) { e.preventDefault(); addExtraTag(input.value); }
+    });
   }
 
   async function tick() {
