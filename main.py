@@ -128,6 +128,23 @@ def _load_special_days():
 special_days_mod = _load_special_days()
 
 
+def _load_life_profile():
+    """人生档案（出生年月 + 事件时间线）同目录纯函数模块；加载失败不影响本体。"""
+    try:
+        import importlib.util as _ilu
+        _p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "life_profile.py")
+        _spec = _ilu.spec_from_file_location("astrbot_plugin_fish_heart_life_profile", _p)
+        _mod = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_mod)
+        return _mod
+    except Exception as _e:
+        logger.warning("[鱼的心] 人生档案模块加载失败: %s", _fmt_exc(_e))
+        return None
+
+
+life_profile_mod = _load_life_profile()
+
+
 def _load_daily_vibe():
     """每日小气象（心情底色）同目录纯函数模块；加载失败不影响本体。"""
     try:
@@ -440,7 +457,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 # 做梦偏好配置：设置页允许选的风格标签白名单（与 _conf_schema.json 的 options 一致）
 DREAM_STYLE_OPTIONS: tuple[str, ...] = (
@@ -26947,6 +26964,7 @@ class EmotionCore(Star):
             ("wallpaper", self._web_wallpaper, ["GET", "POST"], "鱼的心：自定义壁纸读写"),
             ("identity", self._web_identity, ["GET", "POST"], "鱼的心：按人格读写性别设定"),
             ("dream-config", self._web_dream_config, ["GET", "POST"], "鱼的心：读写做梦偏好配置"),
+            ("life-profile", self._web_life_profile, ["GET", "POST"], "鱼的心：读写人生档案"),
         ]
         routes = [
             (
@@ -28571,6 +28589,80 @@ class EmotionCore(Star):
             return {"ok": False, "error": str(e), "data": {}}
         except Exception as e:
             logger.warning("[鱼的心] 做梦配置读写失败: %s", _fmt_exc(e))
+            return {"ok": False, "error": _fmt_exc(e), "data": {}}
+
+    def fish_heart_life_profile(self) -> dict:
+        """对外只读协议：供自拍工作台等插件取自拍对象的当前人生档案。
+
+        getattr 探测即可调用，不写状态、不建档案。鱼心未启用档案或模块缺失时，
+        返回 valid=False 的空快照，调用方据此回落到手动日程模式。
+        """
+        if life_profile_mod is None:
+            return {"valid": False, "identity": "free", "stage": "",
+                    "stage_label": "", "age": None, "milestones": [],
+                    "reason": "module_unavailable"}
+        try:
+            enabled = bool(self._cfg("life_profile.enabled", False))
+            birth = str(self._cfg("life_profile.birth_date", "") or "").strip()
+            events = self._cfg("life_profile.events", []) or []
+            if not enabled or not birth:
+                return {"valid": False, "identity": "free", "stage": "",
+                        "stage_label": "", "age": None, "milestones": [],
+                        "reason": "disabled" if not enabled else "no_birth_date"}
+            snap = life_profile_mod.profile(self._now(), birth_date=birth, events=events)
+            snap["source"] = "fish_heart"
+            return snap
+        except Exception as exc:
+            logger.debug("[鱼的心] 人生档案读取失败: %s", _fmt_exc(exc))
+            return {"valid": False, "identity": "free", "stage": "",
+                    "stage_label": "", "age": None, "milestones": [],
+                    "reason": "error"}
+
+    async def _web_life_profile(self, **kwargs) -> dict:
+        """Web 面板读写人生档案；GET 返回配置与当前快照，POST 写回配置。"""
+        if life_profile_mod is None:
+            return {"ok": False, "error": "人生档案模块未加载", "data": {}}
+        try:
+            params = await self._collect_web_params(kwargs)
+            action = str(self._extract_web_field(params, "action", "get") or "get").lower()
+            if action == "set":
+                enabled = bool(self._extract_web_field(params, "enabled", False))
+                birth = str(self._extract_web_field(params, "birth_date", "") or "").strip()
+                events = self._extract_web_field(params, "events", [])
+                if isinstance(events, str):
+                    events = [e.strip() for e in events.split(";") if e.strip()]
+                if not isinstance(events, list):
+                    events = []
+                if birth and not (len(birth) == 10 and birth[4] == "-" and birth[7] == "-"):
+                    return {"ok": False, "error": "出生日期须为 YYYY-MM-DD", "data": {}}
+                clean_events = life_profile_mod.normalize_events(events)
+                paths = ("life_profile.enabled", "life_profile.birth_date", "life_profile.events")
+                prev = {p: copy.deepcopy(self._cfg(p)) for p in paths}
+                ok = True
+                try:
+                    ok = bool(self._cfg_set_path(paths[0], enabled))
+                    ok = bool(self._cfg_set_path(paths[1], birth)) and ok
+                    ok = bool(self._cfg_set_path(paths[2], clean_events)) and ok
+                    if not ok:
+                        raise OSError("写入配置项失败")
+                    self._cfg_save()
+                except Exception:
+                    for p, v in prev.items():
+                        self._cfg_set_path(p, v)
+                    raise
+            events = life_profile_mod.normalize_events(self._cfg("life_profile.events", []) or [])
+            labels = getattr(life_profile_mod, "_KIND_LABEL", {})
+            view_events = [dict(e, label=labels.get(e["kind"], e["kind"])) for e in events]
+            data = {
+                "enabled": bool(self._cfg("life_profile.enabled", False)),
+                "birth_date": str(self._cfg("life_profile.birth_date", "") or ""),
+                "events": view_events,
+                "event_kinds": sorted(life_profile_mod.EVENT_KINDS),
+                "snapshot": self.fish_heart_life_profile(),
+            }
+            return {"ok": True, "data": data}
+        except Exception as e:
+            logger.warning("[鱼的心] 人生档案读写失败: %s", _fmt_exc(e))
             return {"ok": False, "error": _fmt_exc(e), "data": {}}
 
     async def _web_identity(self, **kwargs) -> dict:
