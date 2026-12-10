@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>鱼的心</title>
+<link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+<div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+<canvas class="fx-bg-canvas" id="fxBgCanvas" aria-hidden="true"></canvas>
+
+<section class="hero">
+  <div class="hero-tools">
+    <button class="hero-fx-btn" id="btnFx" type="button" title="切换面板动效档位（完整 / 轻柔 / 静态）">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M8 1.6 9.5 6.5 14.4 8 9.5 9.5 8 14.4 6.5 9.5 1.6 8 6.5 6.5Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+      </svg>
+      <span id="fxBtnLabel">动效·完整</span>
+    </button>
+    <button class="hero-wp-btn" id="btnWallpaper" type="button" title="自定义壁纸" aria-haspopup="dialog" aria-controls="wpModal">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="2" y="3" width="12" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/>
+        <circle cx="5.6" cy="6.4" r="1.15" fill="currentColor"/>
+        <path d="M3.2 11.4 6.6 8.2 9.1 10.4 10.8 8.9 13 11.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span>壁纸</span>
+    </button>
+  </div>
+  <header class="topbar">
+    <div class="brand">
+      <div class="heart" aria-hidden="true">
+        <svg viewBox="0 0 32 32">
+          <path d="M16 27.2s-9.8-5.9-12.6-11.6C1.5 11.4 3.4 6.3 8 5.5c2.9-.5 5.6 1.1 7.1 3.5 1.5-2.4 4.2-4 7.1-3.5 4.6.8 6.5 5.9 4.6 10.1C24 21.3 16 27.2 16 27.2z"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <h1>鱼的心</h1>
+        <p class="sub" id="subtitle">正在读取心境…</p>
+        <div class="special-strip" id="specialStrip" hidden></div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div class="persona-picker" id="personaSelectWrap" hidden title="切换查看不同 AstrBot 人格的心境（不改变聊天人格设置）">
+        <svg class="persona-icon" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="8" cy="5.5" r="2.6" fill="none" stroke="currentColor" stroke-width="1.35"/>
+          <path d="M3.2 13.4c.5-2.3 2.3-3.6 4.8-3.6s4.3 1.3 4.8 3.6" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+        </svg>
+        <select class="persona-select" id="personaSelect" aria-label="切换查看不同 AstrBot 人格的心境" title="切换查看不同 AstrBot 人格的心境（不改变聊天人格设置）"></select>
+        <svg class="persona-caret" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <span class="badge" id="modeBadge" data-mode="calm">—</span>
+      <span class="badge mood" id="moodBadge">—</span>
+      <button class="ghost-btn" id="btnRefresh" type="button">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        刷新
+      </button>
+    </div>
+  </header>
+</section>
+
+<nav class="view-tabs" id="viewTabs" aria-label="面板页签">
+  <button type="button" class="view-tab active" data-view="now">此刻</button>
+  <button type="button" class="view-tab" data-view="diary">日记本</button>
+  <button type="button" class="view-tab" data-view="settings">设置</button>
+</nav>
+
+<section class="error-card" id="errorCard" hidden>
+  <h2 id="errorTitle">读不到她的状态</h2>
+  <p id="errorText"></p>
+  <button class="ghost-btn" id="btnRetry" type="button">重试</button>
+</section>
+
+<main class="grid" id="grid" hidden>
+  <section class="card card-last" id="lastCard" hidden data-view="now">
+    <div class="card-head"><h2>最近完成 / 自愈 / 放下</h2><span class="hint">念头 · 2 小时内</span></div>
+    <div class="last-scroll">
+      <div class="last-rewards" id="lastRewardList"></div>
+      <p class="last-reward let-go" id="lastLetGo" hidden></p>
+    </div>
+  </section>
+
+  <section class="card card-radar" data-view="now">
+    <div class="card-head"><h2>九维驱动</h2><span class="hint">越靠外越强</span></div>
+    <div class="radar-wrap">
+      <svg class="radar" id="radar" viewBox="0 0 340 340" role="img" aria-label="九维驱动雷达图"></svg>
+      <div class="radar-tip" id="radarTip" hidden></div>
+    </div>
+    <div class="legend" id="radarLegend"></div>
+  </section>
+
+  <section class="card card-vitals" data-view="now">
+    <div class="card-head"><h2>此刻</h2><span class="hint" id="tickHint">心跳 —</span></div>
+    <div class="rings" id="rings"></div>
+    <div class="meters" id="meters"></div>
+    <div class="tendency" id="tendency" hidden>
+      <span class="tendency-row" id="tendencyRow"><b>倾向</b><span id="tendencyText"></span></span>
+      <span class="tendency-row" id="blameLine" hidden><b>责怪</b><span id="blameText"></span></span>
+      <span class="tendency-row" id="doubtLine" hidden><b>怀疑</b><span id="doubtText"></span></span>
+    </div>
+  </section>
+
+  <section class="card card-thoughts" data-view="now">
+    <div class="card-head"><h2>念头</h2><span class="hint" id="thoughtCount">0 条</span></div>
+    <ul class="thought-list" id="thoughtList"></ul>
+    <p class="empty" id="thoughtEmpty">她这会儿什么都没惦记。</p>
+    <div id="promiseWrap" hidden>
+      <div class="card-head sub-head"><h3>小约定</h3><span class="hint" id="promiseHint">心里记着</span></div>
+      <ul class="promise-list" id="promiseList"></ul>
+    </div>
+    <div class="card-head sub-head"><h3>最近的变化</h3><span class="hint" id="eventHint">最新在上</span></div>
+    <div class="event-cols" id="eventCols" hidden><span>原因</span><span>数值变化</span><span>时间</span></div>
+    <ul class="event-list" id="eventList"></ul>
+    <p class="empty" id="eventEmpty">还没有记录到变化。</p>
+  </section>
+
+  <section class="card card-proactive" data-view="now">
+    <div class="card-head"><h2>主动说话</h2><span class="hint" id="proactiveHint">—</span></div>
+    <div class="stats">
+      <div class="stat"><span>今日已开口</span><b id="pCount">0</b></div>
+      <div class="stat"><span>冷却剩余</span><b id="pCooldown">—</b></div>
+      <div class="stat"><span>上次开口</span><b id="pLast">从未</b></div>
+      <div class="stat"><span>等你回</span><b id="pWaiting">否</b></div>
+    </div>
+    <div class="chips" id="chips"></div>
+    <p class="readiness" id="readiness"></p>
+    <button class="primary-btn" id="btnTick" type="button">替她跳一次心跳</button>
+  </section>
+
+  <section class="card card-night" id="nightCard" data-view="diary">
+    <div class="card-head"><h2>长夜 · 睡眠阶段</h2><span class="hint" id="nightHint">入睡 / 起床时刻现算</span></div>
+    <div class="night-now" id="nightNow">—</div>
+    <div class="night-gantt" id="nightGantt"></div>
+    <div class="night-axis"><span id="nightBed">入睡</span><span id="nightCursor">现在</span><span id="nightWake">起床</span></div>
+    <div class="night-laws">
+      <div><b>深睡恢复 ×2.2</b><span>最难叫醒</span></div>
+      <div><b>只在 REM 做梦</b><span>其余阶段无梦</span></div>
+      <div><b>前半夜深睡多</b><span>后半夜 REM 多</span></div>
+    </div>
+    <p class="empty" id="nightEmpty">现在是清醒时段，睡下后这里会显出整夜的 N1 → 浅 → 深 → 浅 → REM 循环。深睡最难叫醒，只有 REM 段会做梦。</p>
+  </section>
+
+  <section class="card card-diary" id="diaryCard" data-view="diary">
+    <div class="card-head">
+      <h2>她的日记</h2>
+      <span class="hint" id="diaryPager">只写真实发生过的事与梦</span>
+    </div>
+    <div class="diary-book" id="diaryBook">
+      <div class="diary-spine" aria-hidden="true"></div>
+      <div class="diary-leaf">
+        <div class="diary-leaf-inner" id="diaryLeaf"></div>
+        <span class="diary-page-num" id="diaryLeftNum"></span>
+      </div>
+      <div class="diary-leaf diary-leaf-right">
+        <div class="diary-day-head"><b id="diaryDay"></b><span id="diaryMood"></span></div>
+        <div class="diary-prose" id="diaryProse"></div>
+        <span class="diary-page-num" id="diaryRightNum"></span>
+      </div>
+    </div>
+    <div class="diary-controls">
+      <button class="primary-btn" id="diaryPrev" type="button">‹ 上一页</button>
+      <div class="diary-dots" id="diaryDots"></div>
+      <button class="primary-btn" id="diaryNext" type="button">下一页 ›</button>
+    </div>
+    <p class="empty" id="diaryEmpty">还没有日记。素材只来自真实记忆与梦，有经历后我会自己写。</p>
+    <p class="diary-note">私聊 <b>/心 日记</b> 可查看、写、钉住、重写或删除。没有真实素材时不会凭空编一篇。</p>
+  </section>
+
+  <section class="card card-recent" data-view="now">
+    <div class="card-head"><h2>最近说过的话</h2><span class="hint" id="recentHint">只记私聊</span></div>
+    <ol class="timeline" id="recent"></ol>
+    <p class="empty" id="recentEmpty">还没有最近的对话。</p>
+  </section>
+
+  <section class="card card-inject" data-view="now">
+    <div class="card-head"><h2>心境报到簿</h2><span class="hint">哪些会话看过当前心境</span></div>
+    <ul class="inject-list" id="injectList"></ul>
+    <p class="empty" id="injectEmpty">还没有会话报到过 —— 去私聊跟她说一句话，她注入心境后这里就会记下是哪个会话、什么时候。</p>
+  </section>
+
+  <section class="card card-desire" id="desireCard" hidden data-view="now">
+    <canvas class="fx-desire-canvas" id="fxDesireCanvas" aria-hidden="true"></canvas>
+    <div class="card-head"><h2>隐藏的欲</h2><span class="hint" id="desireHint">关系满格后解锁</span></div>
+    <div class="desire-body">
+      <div class="desire-left">
+        <div class="desire-top">
+          <div class="desire-score"><b id="desireValue">0</b><span>/100</span></div>
+          <div class="desire-stage" id="desireStage">—</div>
+        </div>
+        <div class="desire-bar"><i id="desireFill"></i></div>
+        <p class="desire-status" id="desireStatus"></p>
+        <div class="desire-climax" id="desireClimax" hidden></div>
+        <div class="desire-traits" id="desireTraits" hidden>
+          <div class="desire-traits-head">
+            <span class="desire-traits-title">敏感偏好</span>
+            <div class="desire-traits-meta" id="desireTraitsMeta"></div>
+          </div>
+          <div class="desire-traits-list" id="desireTraitsList"></div>
+        </div>
+      </div>
+      <div class="desire-right">
+        <p class="desire-log-head">最近涨落</p>
+        <ul class="desire-log" id="desireLog"></ul>
+      </div>
+    </div>
+  </section>
+</main>
+
+<section class="settings-view" id="view-settings" hidden>
+  <div class="settings-head">
+    <h2>🌙 做梦偏好</h2>
+    <p>设置梦的风格与素材来源。留空 / 全开即保持默认行为，随时可改。</p>
+  </div>
+  <div class="settings-card">
+    <div class="settings-field">
+      <div class="settings-label">风格倾向 <span>勾选后梦会偏向这些基调，可多选；留空则由睡前心情自然决定</span></div>
+      <div class="dream-tags" id="dreamStyleTags"></div>
+    </div>
+    <div class="settings-field">
+      <div class="settings-label">自定义意象 <span>用逗号分隔，最多 6 个；留空则使用默认意象</span></div>
+      <input type="text" id="dreamExtraTags" class="settings-input" placeholder="下雨的窗台,深夜便利店,旧书店,海边的风" maxlength="180" value="下雨的窗台,深夜便利店,旧书店,海边的风" />
+    </div>
+    <div class="settings-field">
+      <div class="settings-label">素材来源 <span>控制哪些真实素材可以进入梦境，全部开启即与原来一致</span></div>
+      <div class="source-list">
+        <label class="source-row"><span>睡前心绪与惦记的事</span><input type="checkbox" data-source="mood" checked /></label>
+        <label class="source-row"><span>睡前小念头</span><input type="checkbox" data-source="thoughts" checked /></label>
+        <label class="source-row"><span>心里记着的小约定</span><input type="checkbox" data-source="promises" checked /></label>
+        <label class="source-row"><span>最近聊过的片段</span><input type="checkbox" data-source="recent" checked /></label>
+        <label class="source-row"><span>远期记忆碎片</span><input type="checkbox" data-source="memory" checked /></label>
+      </div>
+    </div>
+    <div class="settings-actions">
+      <button type="button" class="primary-btn" id="dreamSave">保存设置</button>
+      <span class="settings-status" id="dreamStatus"></span>
+    </div>
+  </div>
+</section>
+
+<div class="wp-backdrop" id="wpBackdrop" hidden></div>
+<section class="wp-panel" id="wpModal" role="dialog" aria-modal="false" aria-labelledby="wpTitle" hidden>
+  <div class="wp-head">
+    <div class="wp-title-wrap">
+      <h2 id="wpTitle">自定义壁纸</h2>
+      <p class="wp-sub" id="wpStatusText">上传本地图片后，顶部横幅与整页柔焦底图会同步替换。</p>
+    </div>
+    <button class="wp-close" id="wpClose" type="button" aria-label="关闭">&times;</button>
+  </div>
+
+  <div class="wp-scope" id="wpScopeRow" hidden>
+    <button class="wp-scope-btn" id="wpScopePersona" type="button" data-scope="persona">当前人格</button>
+    <button class="wp-scope-btn" id="wpScopeGlobal" type="button" data-scope="global">全局默认</button>
+  </div>
+
+  <input type="file" id="wpFileInput" accept="image/jpeg,image/png,image/webp,image/gif" hidden />
+  <div class="wp-drop" id="wpDropzone" tabindex="0" role="button" aria-label="点击或拖拽选择本地图片">
+    <svg class="wp-drop-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <circle cx="8.5" cy="9.2" r="1.6" fill="currentColor"/>
+      <path d="M4.5 17 9.6 12.2 13.4 15.6 16.1 13.1 19.5 17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div class="wp-drop-text">
+      <b id="wpDropTitle">点击选择图片，或把图片拖到这里</b>
+      <span id="wpDropMeta">支持 JPG / PNG / WebP / GIF；静态图自动高清缩放，GIF 保留动效（≤ 4 MB）</span>
+    </div>
+  </div>
+
+  <div class="wp-slider-row" id="wpPosRow">
+    <div class="wp-slider-head">
+      <label for="wpPosRange">横幅上下构图（实时联动上方横幅）</label>
+      <b id="wpPosVal">35%</b>
+    </div>
+    <input type="range" id="wpPosRange" min="0" max="100" step="1" value="35" />
+    <div class="wp-slider-scale"><span>偏上</span><span>居中</span><span>偏下</span></div>
+  </div>
+
+  <div class="wp-actions">
+    <button class="ghost-btn wp-reset-btn" id="wpReset" type="button">恢复默认</button>
+    <div class="wp-actions-right">
+      <button class="ghost-btn" id="wpCancel" type="button">取消</button>
+      <button class="primary-btn wp-save-btn" id="wpSave" type="button">保存壁纸</button>
+    </div>
+  </div>
+</section>
+
+<div class="wp-backdrop" id="idBackdrop" hidden></div>
+<section class="wp-panel id-panel" id="idModal" role="dialog" aria-modal="false" aria-labelledby="idTitle" hidden>
+  <div class="wp-head">
+    <div class="wp-title-wrap">
+      <h2 id="idTitle">性别设定</h2>
+      <p class="wp-sub" id="idSub">可分别设定鱼和你的性别，聊天、主动开口与面板代词会立即同步。</p>
+    </div>
+    <button class="wp-close" id="idClose" type="button" aria-label="关闭">&times;</button>
+  </div>
+
+  <div class="id-group">
+    <div class="id-group-head">
+      <span class="id-group-label" id="idFishLabel">鱼的性别</span>
+      <span class="id-src-tag" id="idFishSrc">全局默认</span>
+    </div>
+    <div class="id-options" id="idFishOptions" role="radiogroup" aria-label="鱼的性别">
+      <button class="id-opt-btn" type="button" data-role="fish" data-val="female">♀ 女（她）</button>
+      <button class="id-opt-btn" type="button" data-role="fish" data-val="male">♂ 男（他）</button>
+      <button class="id-opt-btn" type="button" data-role="fish" data-val="neutral">✦ 不指定（TA）</button>
+    </div>
+  </div>
+
+  <div class="id-group">
+    <div class="id-group-head">
+      <span class="id-group-label" id="idOwnerLabel">你的性别</span>
+      <span class="id-src-tag" id="idOwnerSrc">全局默认</span>
+    </div>
+    <div class="id-options" id="idOwnerOptions" role="radiogroup" aria-label="你的性别">
+      <button class="id-opt-btn" type="button" data-role="owner" data-val="male">♂ 男（他）</button>
+      <button class="id-opt-btn" type="button" data-role="owner" data-val="female">♀ 女（她）</button>
+      <button class="id-opt-btn" type="button" data-role="owner" data-val="neutral">✦ 不指定（TA）</button>
+    </div>
+  </div>
+
+  <div class="wp-actions">
+    <button class="ghost-btn wp-reset-btn" id="idReset" type="button">恢复默认</button>
+    <div class="wp-actions-right">
+      <button class="ghost-btn" id="idCancel" type="button">取消</button>
+      <button class="primary-btn wp-save-btn" id="idSave" type="button">保存设定</button>
+    </div>
+  </div>
+</section>
+
+<div class="toast" id="toast" hidden></div>
+<script src="./fx.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>
