@@ -1,0 +1,3236 @@
+/* 鱼的心 · WebUI 逻辑
+   数据来自插件注册的 /fish_heart/state（经 dashboard bridge 代理） */
+
+(() => {
+  "use strict";
+
+  let VIEW = null;
+
+  /* endpoint 是"相对于插件"的后缀：
+     前端会拼成 /api/v1/plugins/extensions/{pluginName}/{endpoint}，
+     所以这里只能写 "state" / "tick"，不能写完整路径。 */
+  const API_STATE = "state";
+  const API_TICK = "tick";
+  const API_WALLPAPER = "wallpaper";
+  const API_IDENTITY = "identity";
+  const API_DREAM_CONFIG = "dream-config";
+  const DREAM_EXTRA_TAGS_DEFAULT = "下雨的窗台,深夜便利店,旧书店,海边的风";
+  const PERSONA_STORAGE_KEY = "fish_heart.selected_persona_id";
+  const WP_MAX_BYTES = 4 * 1024 * 1024;
+  const WP_MAX_EDGE = 1920;
+  const WP_DEFAULT_POS_Y = 31;
+  const WP_CUSTOM_DEFAULT_POS_Y = 35;
+  const WP_CACHE_MAX = 12;
+
+  function readSavedPersonaId() {
+    try {
+      return String(window.sessionStorage.getItem(PERSONA_STORAGE_KEY) || "").trim();
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function writeSavedPersonaId(id) {
+    try {
+      const val = String(id || "").trim();
+      if (val) window.sessionStorage.setItem(PERSONA_STORAGE_KEY, val);
+      else window.sessionStorage.removeItem(PERSONA_STORAGE_KEY);
+    } catch (_) {
+      // 忽略受限 iframe 下的 sessionStorage 读写异常
+    }
+  }
+
+  let MULTI_PERSONA = false;
+  let SELECTED_PERSONA_ID = readSavedPersonaId();
+  let CURRENT_PERSONA = null;
+  let LOAD_SEQ = 0;
+
+  const FX = window.FishHeartFX || null;
+  const AUTO_REFRESH_MS = 18000;
+  let LAST_LOAD_TS = 0;
+  let AUTO_REFRESH_TIMER = 0;
+  let LAST_RENDERED_PERSONA_KEY = "";
+  let LAST_RENDER_DATA = null;
+
+  function formatPersonaOption(item) {
+    const name = String((item && (item.name || item.id)) || "默认人格");
+    const tags = [];
+    if (item && item.exists_in_astrbot === false) tags.push("已移除");
+    if (item && item.has_state === false) tags.push("未互动");
+    return tags.length ? `${name}（${tags.join(" · ")}）` : name;
+  }
+
+  function getPersonaFlags(d) {
+    const persona = (d && d.multi_persona && d.persona && typeof d.persona === "object")
+      ? d.persona
+      : null;
+    return {
+      persona,
+      removed: !!(persona && persona.exists_in_astrbot === false),
+      uninitialized: !!(persona && persona.has_state === false),
+      dormant: !!(persona && persona.has_state !== false && persona.active === false),
+    };
+  }
+
+  function renderPersonaSelector(d) {
+    const wrap = $("personaSelectWrap");
+    const sel = $("personaSelect");
+    const multiOn = !!(d && d.multi_persona);
+    MULTI_PERSONA = multiOn;
+    CURRENT_PERSONA = (multiOn && d.persona && typeof d.persona === "object") ? d.persona : null;
+
+    if (!wrap || !sel) return;
+    if (!multiOn) {
+      wrap.hidden = true;
+      wrap.removeAttribute("data-persona-state");
+      if (SELECTED_PERSONA_ID) {
+        SELECTED_PERSONA_ID = "";
+        writeSavedPersonaId("");
+      }
+      return;
+    }
+
+    const rawList = Array.isArray(d.personas) ? d.personas : [];
+    const list = [];
+    const seen = new Set();
+    rawList.forEach((item) => {
+      if (!item || typeof item !== "object") return;
+      const id = String(item.id || "").trim();
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      list.push(item);
+    });
+    const curId = CURRENT_PERSONA ? String(CURRENT_PERSONA.id || "").trim() : "";
+    if (curId && !seen.has(curId)) {
+      seen.add(curId);
+      list.unshift(CURRENT_PERSONA);
+    }
+
+    if (!list.length) {
+      wrap.hidden = true;
+      wrap.removeAttribute("data-persona-state");
+      return;
+    }
+
+    if (SELECTED_PERSONA_ID && !seen.has(SELECTED_PERSONA_ID)) {
+      SELECTED_PERSONA_ID = curId || String(list[0].id || "");
+      writeSavedPersonaId(SELECTED_PERSONA_ID);
+    }
+    const displayId = (curId && seen.has(curId))
+      ? curId
+      : (SELECTED_PERSONA_ID && seen.has(SELECTED_PERSONA_ID) ? SELECTED_PERSONA_ID : String(list[0].id || ""));
+
+    const sig = list.map((it) => `${it.id}\u0000${formatPersonaOption(it)}`).join("\u0001");
+    if (sel.dataset.sig !== sig) {
+      sel.replaceChildren();
+      list.forEach((item) => {
+        const opt = document.createElement("option");
+        opt.value = String(item.id || "");
+        opt.textContent = formatPersonaOption(item);
+        sel.appendChild(opt);
+      });
+      sel.dataset.sig = sig;
+    }
+    sel.value = displayId;
+
+    const currentItem = CURRENT_PERSONA || list.find((it) => String(it.id || "") === displayId) || null;
+    if (currentItem) {
+      const stateTag = currentItem.exists_in_astrbot === false
+        ? "removed"
+        : (currentItem.has_state === false
+          ? "uninitialized"
+          : (currentItem.active === false ? "dormant" : "active"));
+      wrap.dataset.personaState = stateTag;
+    } else {
+      wrap.removeAttribute("data-persona-state");
+    }
+
+    wrap.hidden = false;
+  }
+
+  /* AstrBot 把桥接脚本注入在 </body> 之前，也就是本文件之后才执行，
+     所以这里要等它出现，不能一上来就断定"没有桥接"。 */
+  async function waitForBridge(timeout = 2500) {
+    const started = Date.now();
+    for (;;) {
+      const v = window.AstrBotPluginView || window.AstrBotPluginPage || null;
+      if (v) return v;
+      if (Date.now() - started >= timeout) return null;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+  }
+
+  const MODES = {
+    calm: { cn: "日常", tag: "没在生气", color: "#4fd1c5" },
+    wronged: { cn: "委屈", tag: "委屈", color: "#f6ad55" },
+    angry: { cn: "生气", tag: "生气", color: "#ff6b6b" },
+    afraid: { cn: "害怕", tag: "害怕", color: "#a78bfa" },
+    shut: { cn: "回避", tag: "回避", color: "#f17a8a" },
+  };
+
+  const DRIVE_ORDER = [
+    "attachment", "curiosity", "reflection", "duty", "social",
+    "fatigue", "intimacy", "stress", "joy",
+  ];
+
+  const KIND_CN = {
+    praise: "想被夸", miss: "想你", hug: "想抱抱", talk: "想找你说话",
+    ask_day: "问你今天", task: "想找点事做", quiet: "想安静会儿",
+    dwell: "等你回话", company: "想让你陪", deep: "走心", intimate: "私密亲密",
+  };
+
+  let IDENTITY = {
+    fish_gender: "female",
+    owner_gender: "male",
+    fish_pronoun: "她",
+    owner_pronoun: "他",
+    fish_label: "女",
+    owner_label: "男",
+    fish_symbol: "♀",
+    owner_symbol: "♂",
+    fish_call: "",
+    owner_call: "",
+    fish_gender_source: "global",
+    owner_gender_source: "global",
+    fish_gender_override: "",
+    owner_gender_override: "",
+    fish_gender_default: "female",
+    owner_gender_default: "male",
+    has_gender_override: false,
+  };
+  let HAS_IDENTITY = false;
+
+  const P = () => IDENTITY.fish_pronoun || "她";
+
+  function applyIdentity(id) {
+    if (id && typeof id === "object") {
+      HAS_IDENTITY = true;
+      IDENTITY = {
+        fish_gender: String(id.fish_gender || "female"),
+        owner_gender: String(id.owner_gender || "male"),
+        fish_pronoun: String(id.fish_pronoun || "她"),
+        owner_pronoun: String(id.owner_pronoun || "他"),
+        fish_label: String(id.fish_label || "女"),
+        owner_label: String(id.owner_label || "男"),
+        fish_symbol: String(id.fish_symbol || "♀"),
+        owner_symbol: String(id.owner_symbol || "♂"),
+        fish_call: String(id.fish_call || "").trim(),
+        owner_call: String(id.owner_call || "").trim(),
+        fish_gender_source: String(id.fish_gender_source || "global"),
+        owner_gender_source: String(id.owner_gender_source || "global"),
+        fish_gender_override: String(id.fish_gender_override || ""),
+        owner_gender_override: String(id.owner_gender_override || ""),
+        fish_gender_default: String(id.fish_gender_default || id.fish_gender || "female"),
+        owner_gender_default: String(id.owner_gender_default || id.owner_gender || "male"),
+        has_gender_override: Boolean(id.has_gender_override || id.fish_gender_override || id.owner_gender_override),
+      };
+    }
+    const root = document.documentElement;
+    root.dataset.fishGender = IDENTITY.fish_gender;
+    root.dataset.ownerGender = IDENTITY.owner_gender;
+    const p = P();
+    const errTitle = $("errorTitle");
+    if (errTitle) errTitle.textContent = `读不到${p}的状态`;
+    const thoughtEmpty = $("thoughtEmpty");
+    if (thoughtEmpty) thoughtEmpty.textContent = `${p}这会儿什么都没惦记。`;
+    const btnTick = $("btnTick");
+    if (btnTick) btnTick.textContent = `替${p}跳一次心跳`;
+    const injectEmpty = $("injectEmpty");
+    if (injectEmpty) {
+      injectEmpty.textContent =
+        `还没有会话报到过 —— 去私聊跟${p}说一句话，${p}注入心境后这里就会记下是哪个会话、什么时候。`;
+    }
+  }
+
+  /** 展示层统一把"他"换成"你"（仅旧后端未传 identity 时的兼容回退；新后端已分清鱼与鱼主） */
+  function toYou(s) {
+    const raw = String(s || "");
+    if (HAS_IDENTITY) return raw;
+    return raw.replace(/(?<!其)他/g, "你");
+  }
+
+  const $ = (id) => document.getElementById(id);
+
+  /* ---------------- 工具 ---------------- */
+
+  const clamp100 = (v) => Math.max(0, Math.min(100, Number(v) || 0));
+
+  /** 把数值按满格线 dm 折算成 0–100 整数：
+   *  真实值不到满格线（如 79.7 < 80）时绝不进位到 100，
+   *  避免面板看着"100 满格"但后端 _desire_bond_full() 仍为 False 的错觉。 */
+  function normInt(val, dm) {
+    const v = clamp100(val);
+    const max = Number(dm) || 100;
+    if (v >= max) return 100;
+    return Math.min(99, Math.floor((v / max) * 100 + 1e-9));
+  }
+
+  function fmtClock(ts) {
+    if (!ts) return "—";
+    const d = new Date(Number(ts) * 1000);
+    return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+
+  function fmtAgo(ts) {
+    if (!ts) return "从未";
+    const diff = Date.now() / 1000 - Number(ts);
+    if (diff < 60) return "刚刚";
+    if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+    if (diff < 86400 * 7) return `${Math.floor(diff / 86400)} 天前`;
+    return fmtClock(ts);
+  }
+
+  function fmtSpan(sec) {
+    const s = Math.max(0, Math.round(sec));
+    if (s < 60) return `${s} 秒`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m} 分钟`;
+    const h = Math.floor(m / 60);
+    const rm = m % 60;
+    return rm ? `${h} 小时 ${rm} 分` : `${h} 小时`;
+  }
+
+  function svg(tag, attrs) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const k in attrs) el.setAttribute(k, attrs[k]);
+    return el;
+  }
+
+  /* ---------------- 雷达图 ---------------- */
+
+  /** 该维度的"满格线"：依恋/亲密实际到不了 100，按 85 画满，
+   *  否则那两条腿永远是短的、看着像坏了。其余维度仍是 100。 */
+  function fillRatio(drives, k) {
+    const max = Number((drives._max && drives._max[k]) || 100) || 100;
+    return Math.min(1, clamp100(drives[k]) / max);
+  }
+
+  function drawRadar(drives, d, isPersonaSwitch) {
+    if (FX && typeof FX.updateRadar === "function") {
+      FX.updateRadar(drives, d || LAST_RENDER_DATA || {}, !!isPersonaSwitch);
+      return;
+    }
+    const root = $("radar");
+    root.replaceChildren();
+
+    const cx = 170, cy = 170, R = 108;
+    const n = DRIVE_ORDER.length;
+    const angle = (i) => (-Math.PI / 2) + (i * 2 * Math.PI) / n;
+
+    // 参考网格
+    [0.25, 0.5, 0.75, 1].forEach((r) => {
+      const pts = DRIVE_ORDER.map((_, i) => {
+        const a = angle(i);
+        return `${cx + Math.cos(a) * R * r},${cy + Math.sin(a) * R * r}`;
+      });
+      root.appendChild(svg("polygon", {
+        points: pts.join(" "),
+        class: "grid-line",
+        opacity: r === 1 ? 1 : 0.55,
+      }));
+    });
+
+    // 轴线
+    DRIVE_ORDER.forEach((_, i) => {
+      const a = angle(i);
+      root.appendChild(svg("line", {
+        x1: cx, y1: cy,
+        x2: cx + Math.cos(a) * R,
+        y2: cy + Math.sin(a) * R,
+        class: "axis",
+      }));
+    });
+
+    // 数据面
+    const poly = DRIVE_ORDER.map((k, i) => {
+      const a = angle(i);
+      const v = fillRatio(drives, k);
+      return `${cx + Math.cos(a) * R * v},${cy + Math.sin(a) * R * v}`;
+    }).join(" ");
+    root.appendChild(svg("polygon", { points: poly, class: "area" }));
+
+    // 顶点
+    DRIVE_ORDER.forEach((k, i) => {
+      const a = angle(i);
+      const v = fillRatio(drives, k);
+      root.appendChild(svg("circle", {
+        cx: cx + Math.cos(a) * R * v,
+        cy: cy + Math.sin(a) * R * v,
+        r: 3,
+        class: "dot",
+      }));
+    });
+
+    // 标签
+    DRIVE_ORDER.forEach((k, i) => {
+      const a = angle(i);
+      const lx = cx + Math.cos(a) * (R + 26);
+      const ly = cy + Math.sin(a) * (R + 26);
+      const t = svg("text", {
+        x: lx, y: ly,
+        class: fillRatio(drives, k) >= 0.8 ? "label hot" : "label",
+        "text-anchor": Math.abs(Math.cos(a)) < 0.2 ? "middle" : (Math.cos(a) > 0 ? "start" : "end"),
+        "dominant-baseline": "middle",
+      });
+      t.textContent = (drives._cn && drives._cn[k]) || k;
+      root.appendChild(t);
+    });
+  }
+
+  /* ---------------- 卡片渲染 ---------------- */
+
+  const VITAL_RING_DEFS = [
+    { k: "attachment", cn: "依恋" },
+    { k: "intimacy", cn: "亲密" },
+    { k: "__exp", cn: "期待" },
+    { k: "__blame", cn: "责怪" },
+    { k: "__doubt", cn: "怀疑" },
+  ];
+
+  const VITAL_METER_DEFS = [
+    { k: "stress", cn: "压力" },
+    { k: "joy", cn: "喜悦" },
+    { k: "social", cn: "社交" },
+    { k: "fatigue", cn: "疲惫" },
+    { k: "curiosity", cn: "好奇" },
+    { k: "reflection", cn: "反刍" },
+    { k: "duty", cn: "责任" },
+  ];
+
+  const VITAL_NEG_KEYS = new Set(["stress", "fatigue", "__blame", "__doubt"]);
+
+  function collectNumericSnapshot(d) {
+    const snap = {};
+    VITAL_RING_DEFS.forEach(({ k }) => {
+      const val = k === "__exp" ? d.expectation
+        : k === "__blame" ? d.blame
+          : k === "__doubt" ? (d.doubt || 0)
+            : (d.drives || {})[k];
+      const dm = k in (d.display_max || {}) ? Number(d.display_max[k]) : 100;
+      snap[k] = normInt(val, dm);
+    });
+    VITAL_METER_DEFS.forEach(({ k }) => {
+      const v = clamp100((d.drives || {})[k]);
+      const dm = k in (d.display_max || {}) ? Number(d.display_max[k]) : 100;
+      snap[k] = normInt(v, dm);
+    });
+    if (d.desire_awakened && Number.isFinite(Number(d.desire))) {
+      snap.__desire = normInt(clamp100(d.desire), 100);
+    }
+    return snap;
+  }
+
+  function renderVitals(d, diffInfo) {
+    const fxLevel = FX ? FX.getLevel() : "off";
+    const diff = diffInfo || { samePersona: false, prevValues: {}, deltas: {} };
+    const box = $("rings");
+    const existingRings = {};
+    box.querySelectorAll(".ring[data-dim]").forEach((el) => {
+      existingRings[el.dataset.dim] = el;
+    });
+    const rebuildRings = Object.keys(existingRings).length !== VITAL_RING_DEFS.length;
+    if (rebuildRings) box.replaceChildren();
+
+    VITAL_RING_DEFS.forEach(({ k, cn }) => {
+      const val =
+        k === "__exp" ? d.expectation
+          : k === "__blame" ? d.blame
+            : k === "__doubt" ? (d.doubt || 0)
+              : d.drives[k];
+      const dm = k in (d.display_max || {}) ? Number(d.display_max[k]) : 100;
+      const pct = Math.min(100, (clamp100(val) / dm) * 100);
+      const shown = normInt(val, dm);
+      // 里程碑刻度线：依恋/亲密在「黏人」门槛处标一道；怀疑在 25 轻度线处标一道
+      const tickVal = Number((d.display_tick && d.display_tick[k]) || (k === "__doubt" ? 25 : 0));
+
+      let wrap = rebuildRings ? null : existingRings[k];
+      let dial;
+      let b;
+      let tick;
+      if (!wrap) {
+        wrap = document.createElement("div");
+        wrap.className = "ring";
+        wrap.dataset.dim = k;
+        dial = document.createElement("div");
+        dial.className = "dial";
+        tick = document.createElement("i");
+        tick.className = "tick";
+        tick.hidden = true;
+        dial.appendChild(tick);
+        b = document.createElement("b");
+        b.textContent = shown;
+        dial.appendChild(b);
+        const cap = document.createElement("div");
+        cap.className = "cap";
+        cap.textContent = cn;
+        wrap.append(dial, cap);
+        box.appendChild(wrap);
+      } else {
+        dial = wrap.querySelector(".dial");
+        b = dial.querySelector("b");
+        tick = dial.querySelector(".tick");
+      }
+
+      wrap.title = k === "__doubt"
+        ? `怀疑：${shown}/100｜刻度线 = 25（轻度怀疑门槛，55 起较重暂收隐藏欲）`
+        : (dm === 100
+          ? `${cn}：${shown}`
+          : `${cn}：真实 ${clamp100(val).toFixed(1)}（按 ${dm} 归一成 ${shown}）`
+            + (tickVal > 0 ? `｜刻度线 = ${tickVal}（黏人门槛）` : ""));
+
+      if (tick) {
+        if (tickVal > 0) {
+          tick.hidden = false;
+          const tpct = Math.min(100, (tickVal / dm) * 100);
+          tick.style.setProperty("--t", tpct);
+        } else {
+          tick.hidden = true;
+        }
+      }
+
+      // 语义阈值变色与微颤/脉动标记
+      const tone = FX ? FX.semanticTone(k, shown, clamp100(val), d) : null;
+      if (tone && tone.color) {
+        wrap.dataset.tone = tone.tone;
+        wrap.dataset.tremor = tone.tremor ? "true" : "false";
+        wrap.dataset.pulse = tone.pulse ? "true" : "false";
+        wrap.style.setProperty("--ring-color", tone.color);
+        wrap.style.setProperty("--ring-soft", tone.soft || "transparent");
+      } else {
+        wrap.removeAttribute("data-tone");
+        wrap.removeAttribute("data-tremor");
+        wrap.removeAttribute("data-pulse");
+        wrap.style.removeProperty("--ring-color");
+        wrap.style.removeProperty("--ring-soft");
+      }
+
+      // 归一化数字滚动与 ±Δ 瞬时浮标（依恋/亲密向下取整，避免 79.7 显示 100）
+      const prevShown = diff.samePersona ? diff.prevValues[k] : Number(b.textContent);
+      if (FX) FX.animateNumber(b, prevShown, shown, fxLevel);
+      else b.textContent = shown;
+
+      const delta = diff.samePersona ? (diff.deltas[k] || 0) : 0;
+      if (delta && FX) {
+        const isNeg = VITAL_NEG_KEYS.has(k);
+        FX.spawnDeltaPop(wrap, delta, isNeg, fxLevel);
+        FX.flashElement(dial, isNeg ? delta > 0 : delta < 0, fxLevel);
+      }
+
+      requestAnimationFrame(() => dial.style.setProperty("--p", pct));
+    });
+
+    const mbox = $("meters");
+    const existingMeters = {};
+    mbox.querySelectorAll(".meter[data-dim]").forEach((el) => {
+      existingMeters[el.dataset.dim] = el;
+    });
+    const rebuildMeters = Object.keys(existingMeters).length !== VITAL_METER_DEFS.length;
+    if (rebuildMeters) mbox.replaceChildren();
+
+    VITAL_METER_DEFS.forEach(({ k, cn }) => {
+      const v = clamp100(d.drives[k]);
+      const dm = k in (d.display_max || {}) ? Number(d.display_max[k]) : 100;
+      const pct = Math.min(100, (v / dm) * 100);
+      const shown = normInt(v, dm);
+
+      let row = rebuildMeters ? null : existingMeters[k];
+      let barFill;
+      let valEl;
+      if (!row) {
+        row = document.createElement("div");
+        row.className = "meter";
+        row.dataset.dim = k;
+        const nameEl = document.createElement("span");
+        nameEl.className = "name";
+        nameEl.textContent = cn;
+        const barEl = document.createElement("span");
+        barEl.className = "bar";
+        barFill = document.createElement("i");
+        barEl.appendChild(barFill);
+        valEl = document.createElement("span");
+        valEl.className = "val";
+        valEl.textContent = shown;
+        row.append(nameEl, barEl, valEl);
+        mbox.appendChild(row);
+      } else {
+        barFill = row.querySelector(".bar i");
+        valEl = row.querySelector(".val");
+      }
+
+      row.title = dm === 100 ? `${cn}：${shown}` : `${cn}：真实 ${v.toFixed(1)}（按 ${dm} 归一成 ${shown}）`;
+
+      const tone = FX ? FX.semanticTone(k, shown, v, d) : null;
+      if (tone && tone.color) {
+        row.dataset.tone = tone.tone;
+        row.dataset.tremor = tone.tremor ? "true" : "false";
+        row.style.setProperty("--meter-color", tone.color);
+        row.style.setProperty("--meter-soft", tone.soft || "transparent");
+      } else {
+        row.removeAttribute("data-tone");
+        row.removeAttribute("data-tremor");
+        row.style.removeProperty("--meter-color");
+        row.style.removeProperty("--meter-soft");
+      }
+
+      const prevShown = diff.samePersona ? diff.prevValues[k] : Number(valEl.textContent);
+      if (FX) FX.animateNumber(valEl, prevShown, shown, fxLevel);
+      else valEl.textContent = shown;
+
+      const delta = diff.samePersona ? (diff.deltas[k] || 0) : 0;
+      if (delta && FX) {
+        const isNeg = VITAL_NEG_KEYS.has(k);
+        FX.spawnDeltaPop(row, delta, isNeg, fxLevel);
+        FX.flashElement(barFill, isNeg ? delta > 0 : delta < 0, fxLevel);
+      }
+
+      requestAnimationFrame(() => { barFill.style.width = `${pct}%`; });
+    });
+  }
+
+  /** 念头卡片顶部的"最近完成 / 最近放下"小条 */
+  function renderLastEvent(id, data, label, tagText) {
+    const el = $(id);
+    if (!el) return;  // 旧页面缓存里可能还没有这一行
+    const d = data || {};
+    if (!d.mood) {
+      el.hidden = true;
+      el.textContent = "";
+      return;
+    }
+    el.hidden = false;
+    const kind = d.kind ? (KIND_CN[d.kind] || d.kind) : "";
+    el.textContent = `${label}：${kind ? kind + " · " : ""}${toYou(d.mood)}（${fmtAgo(d.ts)}）`;
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = tagText;
+    el.appendChild(tag);
+  }
+
+  /** 最近完成：2 小时内可能有多条，逐条列出 */
+  function renderRewards(list) {
+    const box = $("lastRewardList");
+    if (!box) return;
+    box.replaceChildren();
+    (list || []).forEach((r) => {
+      if (!r || !r.mood) return;
+      const kind = r.kind ? (KIND_CN[r.kind] || r.kind) : "";
+      const self = r.src === "self";
+      const p = document.createElement("p");
+      p.className = self ? "last-reward self" : "last-reward";
+      p.textContent = `${self ? "自己缓过来" : "最近完成"}：${kind ? kind + " · " : ""}${toYou(r.mood)}（${fmtAgo(r.ts)}）`;
+      const tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = self ? "自愈" : "回味中";
+      p.appendChild(tag);
+      box.appendChild(p);
+    });
+  }
+
+  function renderThoughts(list, recentRewards, cooldownLeft, lastLetGo) {
+    const ul = $("thoughtList");
+    ul.replaceChildren();
+    const cd = Number(cooldownLeft) || 0;
+    $("thoughtCount").textContent =
+      `${list.length} 条` + (cd > 0 ? ` · 下次可完成 ${fmtSpan(cd)}` : "");
+    $("thoughtEmpty").hidden = list.length > 0;
+
+    renderRewards(recentRewards);
+    renderLastEvent("lastLetGo", lastLetGo, "最近放下", "放下");
+    const lastCard = $("lastCard");
+    if (lastCard) {
+      const hasLast = !!((recentRewards && recentRewards.length)
+        || (lastLetGo && lastLetGo.mood));
+      lastCard.hidden = !hasLast;
+    }
+
+    const now = Date.now() / 1000;
+    list.forEach((t) => {
+      const li = document.createElement("li");
+      li.className = "thought";
+      if (!t.pending) li.classList.add("done");
+
+      const life = Math.max(1, Number(t.ttl_total) || 1);
+      const remain = Math.max(0, Number(t.expires) - now);
+      const pct = Math.min(100, (remain / life) * 100);
+      const kindCn = toYou(t.kind_cn || KIND_CN[t.kind] || t.kind);
+      const how = toYou(t.how || "");
+      const moodText = t.pending
+        ? (how ? `还没被满足 · ${how}` : "还没被满足")
+        : toYou(t.mood || "已经放下");
+
+      li.innerHTML = `
+        <div class="thought-top">
+          <span class="thought-kind">${kindCn}</span>
+          <span class="thought-text"></span>
+        </div>
+        <div class="thought-meta">
+          <span>${moodText}</span>
+          <span class="ttl"><i></i></span>
+        </div>`;
+      li.querySelector(".thought-text").textContent = toYou(t.text || "");
+      li.querySelector(".ttl i").style.width = `${pct}%`;
+      ul.appendChild(li);
+    });
+  }
+
+  function renderProactive(d) {
+    const cfg = d.config || {};
+    const cooldown = d.proactive_cooldown_sec != null
+      ? Number(d.proactive_cooldown_sec || 0)
+      : Number(cfg.cooldown_hours || 0) * 3600;
+    const last = Number(d.last_proactive || 0);
+    const nowSec = Number(d.now) || Date.now() / 1000;
+    const remain = last ? Math.max(0, last + cooldown - nowSec) : 0;
+    const proactiveOn = !!d.enabled && cfg.proactive_enabled !== false;
+    const limit = Math.max(0, Number(cfg.daily_limit ?? 0) || 0);
+    const count = Number(d.proactive_count || 0);
+    const outOfWindow =
+      cfg.schedule_mode === "fixed_window"
+      && cfg.fixed_window_valid
+      && cfg.in_fixed_window === false;
+    const stayUpBlocked = !!cfg.stay_up_blocked || (
+      !!d.sleep?.in_base_sleep
+      && !d.sleep?.asleep
+      && !d.sleep?.chat_delayed
+      && !!(d.sleep?.stay_up || d.sleep?.all_nighter || d.sleep?.insomnia)
+      && cfg.allow_when_stay_up === false
+    );
+    const mp = getPersonaFlags(d);
+
+    $("pCount").textContent = `${count}/${cfg.daily_limit ?? "?"}`;
+    $("pCooldown").textContent = mp.uninitialized
+      ? "未互动"
+      : (mp.dormant
+        ? "休眠冻结"
+        : (!proactiveOn
+          ? "已关闭"
+          : (d.sleep?.asleep
+            ? "睡眠中"
+            : (d.sleep?.chat_delayed
+              ? "陪聊未睡"
+              : (stayUpBlocked
+                ? "深夜免打扰"
+                : (d.mode === "shut"
+                  ? "回避中"
+                  : (outOfWindow
+                    ? "未到时段"
+                    : (!limit
+                      ? "无额度"
+                      : (count >= limit
+                        ? "今日已满"
+                        : (last ? (remain > 0 ? fmtSpan(remain) : "可开口") : "可开口"))))))))));
+    $("pLast").textContent = fmtAgo(last);
+    $("pWaiting").textContent = d.awaiting_reply ? "是" : "否";
+
+    const mood = moodText(d);
+    const bondSeg = (d.bond_cn && d.bond_cn !== mood) ? `（底色·${d.bond_cn}）` : "";
+    const tag = d.mode === "calm" && !d.mind_knot
+      ? ""
+      : ` · ${d.mode_tag_cn || MODES[d.mode]?.tag || ""}`;
+    const proactiveStatus = mp.uninitialized
+      ? "尚未互动"
+      : (mp.dormant
+        ? (mp.removed ? "历史存档 · 休眠冻结" : "休眠冻结")
+        : (!d.enabled
+          ? "已暂停"
+          : (!proactiveOn
+            ? "主动说话已关"
+            : (!limit ? "无主动额度" : (count >= limit ? "今日已满" : "心跳中")))));
+    $("proactiveHint").textContent = `${mood}${bondSeg}${tag} · ${proactiveStatus}`;
+
+    const chips = [
+      ["冷却", `${cfg.cooldown_hours}h`],
+      ["每日上限", `${cfg.daily_limit}`],
+      ["主动时机", cfg.schedule_mode === "fixed_window"
+        ? `时段 ${cfg.window_start || "18:00"}-${cfg.window_end || "22:00"}`
+        : (cfg.schedule_mode === "daily_guarantee" ? "睡前兜底" : "全天随机")],
+      ["刚聊过不打扰", `${cfg.min_idle_minutes}min`],
+      ["作息", d.sleep?.enabled
+        ? ((d.sleep.catch_up_nap
+          ? `补睡中（${d.sleep.wake} 醒）`
+          : (d.sleep.asleep
+            ? `睡着（${d.sleep.wake} 起${d.sleep.oversleep ? " · 顺延" : (d.sleep.early_sleep ? " · 早睡" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? " · 熬夜" : ""))}）`
+            : (d.sleep.chat_delayed
+              ? `陪聊未睡（预计 ${d.sleep.chat_hold_until || d.sleep.bedtime} 睡）`
+              : (d.sleep.all_nighter_debt
+                ? `${d.sleep.insomnia ? "失眠通宵中" : "通宵欠觉中"}（疲惫 ${Math.round(d.drives?.fatigue || 0)}/95 补睡）`
+                : (d.sleep.in_base_sleep && (d.sleep.stay_up || d.sleep.all_nighter || d.sleep.insomnia)
+                  ? `${d.sleep.insomnia ? "失眠中" : "熬夜中"}（平时 ${d.sleep.bedtime}-${d.sleep.wake}）`
+                  : `${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.groggy ? " 没睡饱" : ""}`)))))
+          + (d.sleep.utc_warning ? " · 当前 UTC+0（可在配置改时区）" : ""))
+        : "关"],
+      ["群友模式", cfg.group_everyone
+        ? `开 主×${cfg.group_owner_scale ?? 1} 群×${cfg.group_scale ?? 0.5} 负 群${cfg.group_negative_scale ?? 0.35}/主${cfg.group_owner_negative_scale ?? 0.5}`
+        : "关"],
+      ["念头", d.thought_enabled ? "开" : "关"],
+      ["入池门槛", `${cfg.thought_min_weight ?? 0.2}`],
+      ["念头加成", `+${cfg.thought_push ?? 0.15}`],
+      ["回避不回", `私 ${d.silent_streak || 0} · 群 ${d.silent_streak_group || 0}/${cfg.silent_cap || 7}`],
+      ["今日收益", `喜 ${Math.round(d.daily_gain?.joy || 0)}/${cfg.daily_cap?.joy || 0}`],
+    ];
+    const box = $("chips");
+    box.replaceChildren();
+    chips.forEach(([k, v]) => {
+      const s = document.createElement("span");
+      s.className = "chip";
+      s.innerHTML = `${k} <b></b>`;
+      s.querySelector("b").textContent = v;
+      box.appendChild(s);
+    });
+
+    // 她"现在为什么安静 / 能不能开口"——把三个闸门直白讲出来
+    const p = P();
+    let readiness;
+    let readinessHidden = false; // 顶部四块已经写了同一件事时，这句不再重复
+    if (mp.uninitialized) {
+      readiness = mp.removed
+        ? "该人格已从 AstrBot 移除，且尚未产生历史互动存档 —— 目前显示的是初始心境。"
+        : "尚未和这位人格聊过天 —— 目前显示的是初始心境，等聊过第一句后才会开始记录与心跳。";
+    } else if (mp.dormant) {
+      readiness = mp.removed
+        ? "该人格已从 AstrBot 移除，以下为历史心境存档；当前处于休眠冻结（不会消耗心跳，也不会主动开口）。"
+        : "当前处于休眠冻结：不会消耗心跳，也不会主动开口，切回聊天时自动唤醒。";
+    } else if (!d.enabled) {
+      readiness = `总开关已关闭，${p}不会主动开口。`;
+    } else if (d.mode === "shut") {
+      const pct = Math.round(Number(cfg.silent_next_p ?? 0) * 100);
+      const cap = Number(cfg.silent_cap || 7);
+      readiness = cfg.shut_enabled === false
+        ? `${p}在回避：主动说话被冻结，但「已读不回」已关闭，你说话${p}照常回。`
+        : `${p}在回避：主动说话被冻结；私聊 ${d.silent_streak || 0}/${cap} 条（这一条回 ${pct}%）、群聊 ${d.silent_streak_group || 0}/${cap} 条不回。`;
+    } else if (d.sleep?.asleep) {
+      readiness = d.sleep.catch_up_nap
+        ? `${p}通宵熬不住了，正在补睡（预计 ${d.sleep.wake} 醒），醒来后才可能开口。`
+        : `${p}睡着了（${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.oversleep ? "，顺延起床" : (d.sleep.early_sleep ? "，今晚早睡" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? "，今晚熬夜" : ""))}），${d.sleep.wake} 之后才可能开口。`;
+    } else if (d.sleep?.chat_delayed) {
+      readiness = `${p}过了入睡点还在陪聊天（停聊后预计 ${d.sleep.chat_hold_until || d.sleep.bedtime} 睡），暂停主动开口。`;
+    } else if (stayUpBlocked) {
+      readiness = `${p}过了入睡点还在${d.sleep?.insomnia ? "失眠" : "熬夜"}，当前未开启熬夜主动，不会半夜主动打扰你。`;
+    } else if (!proactiveOn) {
+      readiness = `主动说话已关闭；你说话${p}会回，但不会主动开口。`;
+    } else if (outOfWindow) {
+      readiness = `当前不在固定主动时段（${cfg.window_start || "18:00"}-${cfg.window_end || "22:00"}）内，到了时间段才会主动开口。`;
+    } else if (d.mode === "angry") {
+      const who = topAngerTarget(d.anger_targets);
+      const base = `${p}在生气${who ? `（对 ${who.label}）` : ""}：还会回你`;
+      if (!limit) {
+        readiness = `${base}；每日主动次数是 0，${p}不会主动开口；语气会冷，先道歉/说清楚比只哄有用。`;
+      } else if (count >= limit) {
+        readiness = `${base}；今天的 ${limit} 次主动已经用完了，但回复时仍会冷；先道歉/说清楚比只哄有用。`;
+      } else if (remain > 0) {
+        readiness = `${base}；主动说话冷却中，还要等 ${fmtSpan(remain)}；语气会冷，先道歉/说清楚比只哄有用。`;
+      } else {
+        readiness = `${base}，也可能主动开口；语气会冷，先道歉/说清楚比只哄有用。`;
+      }
+    } else if (!limit) {
+      readiness = `每日主动次数是 0，${p}不会主动开口。`;
+    } else if (count >= limit) {
+      readiness = `今天的 ${limit} 次已经用完了，明天再来。`;
+    } else if (remain > 0) {
+      // 「冷却剩余」那一块已经在倒计时了，这里再说一遍就是重复
+      readiness = `冷却中，还要等 ${fmtSpan(remain)}。`;
+      readinessHidden = true;
+    } else {
+      readiness = `随时可能开口 —— 取决于${p}的心情。`;
+    }
+    if (mp.removed && !mp.uninitialized && !mp.dormant) {
+      readiness = readinessHidden
+        ? "该人格已从 AstrBot 移除，以下为历史心境存档。"
+        : `该人格已从 AstrBot 移除，以下为历史心境存档 · ${readiness}`;
+      readinessHidden = false;
+    }
+    const readinessBox = $("readiness");
+    readinessBox.textContent = readiness;
+    readinessBox.hidden = readinessHidden;
+    if (mp.uninitialized || mp.dormant || mp.removed) {
+      readinessBox.dataset.notice = "persona";
+    } else {
+      readinessBox.removeAttribute("data-notice");
+    }
+  }
+
+  /** 只在展示层过滤：去掉语气标记（&&soft&&）与媒体占位（[图片]），原始数据不动 */
+  function stripMarks(s) {
+    return String(s || "")
+      .replace(/&&[^\s&]{1,16}&&/g, " ")
+      .replace(/\[(?:图片|视频|语音|表情|Image[^\]]*|CQ:image[^\]]*)\]/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  /** 把 AstrBot 附带的 <quoted_message sender="...">...</quoted_message> 拆成引用 + 正文 */
+  function splitQuote(s) {
+    const raw = String(s || "");
+    const m = raw.match(
+      /<quoted_message(?:\s+sender="([^"]*)")?\s*>([\s\S]*?)(?:<\/quoted_message>|$)/i,
+    );
+    if (!m) return { quote: "", text: stripMarks(raw) };
+    const sender = (m[1] || "").trim();
+    const qBody = stripMarks(m[2] || "");
+    const rest = stripMarks(raw.slice(0, m.index) + " " + raw.slice(m.index + m[0].length));
+    const quote = qBody ? (sender ? `回复 ${sender}：${qBody}` : `回复：${qBody}`) : "";
+    return { quote, text: rest };
+  }
+
+  /** 把「最近的变化」渲染成一行行：事件名 + 主要增量 + 时间 */
+  const DIM_CN = {
+    attachment: "依恋", curiosity: "好奇", reflection: "反刍", duty: "责任",
+    social: "社交", fatigue: "疲惫", intimacy: "亲密", stress: "压力",
+    joy: "喜悦", blame: "责怪", expectation: "期待", desire: "欲", doubt: "怀疑",
+  };
+
+  const TRAIT_CAT_CN = {
+    tactile: "触碰",
+    verbal: "语气",
+    scene: "场景",
+  };
+
+  function renderDesireTraits(d) {
+    const box = $("desireTraits");
+    const meta = $("desireTraitsMeta");
+    const list = $("desireTraitsList");
+    if (!box || !meta || !list) return;
+    meta.replaceChildren();
+    list.replaceChildren();
+
+    const traits = d && d.desire_traits;
+    const items = traits && Array.isArray(traits.items) ? traits.items : [];
+    const show = !!(d && d.desire_awakened && traits && traits.enabled && items.length > 0);
+    box.hidden = !show;
+    if (!show) return;
+
+    const total = Number.isFinite(Number(traits.total_count))
+      ? Math.max(items.length, Number(traits.total_count))
+      : items.length;
+    const discoveredCount = Number.isFinite(Number(traits.discovered_count))
+      ? Math.max(0, Number(traits.discovered_count))
+      : items.filter((it) => it && it.discovered).length;
+    const sceneLevel = Math.max(0, Math.min(3, Math.floor(Number(traits.scene_level) || 0)));
+    const softened = sceneLevel >= 2 && !!traits.softened;
+
+    const prog = document.createElement("span");
+    prog.className = "desire-trait-badge progress";
+    prog.textContent = `${discoveredCount}/${total} 已摸清`;
+    meta.appendChild(prog);
+
+    if (sceneLevel > 0) {
+      const lvl = document.createElement("span");
+      lvl.className = `desire-trait-badge sway level-${sceneLevel}`;
+      lvl.textContent = `动摇 ${sceneLevel}/3`;
+      lvl.title = "本场情景互动中触及敏感偏好带来的临时动摇度（离开或冷场后自动回落）";
+      meta.appendChild(lvl);
+    }
+
+    if (softened) {
+      const soft = document.createElement("span");
+      soft.className = "desire-trait-badge softened";
+      soft.textContent = "已软化";
+      soft.title = "本场多次触及敏感偏好，原本想占上风的劲头已经软了下来";
+      meta.appendChild(soft);
+    }
+
+    const activeScenes = Array.isArray(traits.active_scenes)
+      ? traits.active_scenes.filter((s) => typeof s === "string" && s.trim())
+      : [];
+    if (activeScenes.length > 0) {
+      const scBadge = document.createElement("span");
+      scBadge.className = "desire-trait-badge active-scene";
+      scBadge.textContent = `情境·${activeScenes.join(" / ")}`;
+      scBadge.title = "本场亲密情景中正在持续生效的场景氛围（离场或静默 15 分钟自动消退）";
+      meta.appendChild(scBadge);
+    }
+
+    items.forEach((item) => {
+      if (!item || typeof item !== "object") return;
+      const discovered = !!item.discovered;
+      const custom = !!item.custom;
+      const catKey = String(item.category || "");
+      const catCn = TRAIT_CAT_CN[catKey] || "偏好";
+      const hits = Math.max(0, Math.floor(Number(item.hits) || 0));
+      const label = discovered ? String(item.label || "???") : "???";
+
+      const chip = document.createElement("span");
+      chip.className = `desire-trait-chip ${discovered ? "discovered" : "hidden-trait"}`;
+      if (catKey === "tactile" || catKey === "verbal" || catKey === "scene") {
+        chip.dataset.category = catKey;
+      }
+
+      const catEl = document.createElement("span");
+      catEl.className = "desire-trait-cat";
+      catEl.textContent = catCn;
+
+      const sepEl = document.createElement("span");
+      sepEl.className = "desire-trait-sep";
+      sepEl.textContent = "·";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "desire-trait-label";
+      nameEl.textContent = label;
+
+      chip.append(catEl, sepEl, nameEl);
+
+      if (discovered) {
+        if (hits > 0) {
+          const hitEl = document.createElement("em");
+          hitEl.className = "desire-trait-sub";
+          hitEl.textContent = `×${hits}`;
+          chip.appendChild(hitEl);
+        }
+        if (custom) {
+          const custEl = document.createElement("em");
+          custEl.className = "desire-trait-sub custom";
+          custEl.textContent = "自定义";
+          chip.appendChild(custEl);
+        }
+        chip.title = custom
+          ? `${catCn} · ${label}（自定义${hits > 0 ? `，已触及 ${hits} 次` : ""}）`
+          : `${catCn} · ${label}（已摸清${hits > 0 ? `，已触及 ${hits} 次` : ""}）`;
+      } else {
+        chip.title = `尚未摸清的${catCn}类敏感偏好 —— 在高亲密情景互动中触及后会点亮`;
+      }
+
+      list.appendChild(chip);
+    });
+  }
+
+  function renderDesireClimax(d) {
+    const box = $("desireClimax");
+    if (!box) return;
+    box.replaceChildren();
+    const cx = d && d.desire_climax;
+    const show = !!(d && d.desire_awakened && cx && cx.enabled && cx.active);
+    box.hidden = !show;
+    if (!show) return;
+
+    const phase = String(cx.phase || "");
+    const phaseCn = String(cx.phase_cn || "");
+    const cnt = Math.max(0, Math.floor(Number(cx.climax_count) || 0));
+    const isInstant = !!(cx.instant_mode || (cx.pace === "instant" && cx.active));
+    const safePhase = (
+      phase === "warming" || phase === "edge" || phase === "afterglow" || phase === "owner_first"
+    )
+      ? phase
+      : "";
+
+    if (isInstant) {
+      const iEl = document.createElement("span");
+      iEl.className = "desire-climax-badge mode-instant";
+      iEl.textContent = String(cx.pace_cn || "一触即潮");
+      iEl.title = `极度淫乱・一触即潮：高亲密状态下任意轻触即可让${P()}直达高潮（无限连潮免受体力限制）`;
+      box.appendChild(iEl);
+    }
+
+    if (safePhase && phaseCn) {
+      const pEl = document.createElement("span");
+      pEl.className = `desire-climax-badge phase-${safePhase}`;
+      pEl.textContent = phaseCn;
+      pEl.title = safePhase === "owner_first"
+        ? `你先缴械了，${P()}这边还没到、仍悬在半空还想要`
+        : `当前高亲密情景阶段（节奏：${String(cx.pace_cn || "适中")}）`;
+      box.appendChild(pEl);
+    }
+
+    if (cnt > 0) {
+      const cEl = document.createElement("span");
+      cEl.className = "desire-climax-badge count";
+      cEl.textContent = `本场高潮 ${cnt} 次`;
+      cEl.title = `本场高亲密情景中${P()}到达高潮的次数（情景收尾后自动清零）`;
+      box.appendChild(cEl);
+    }
+
+    const finKey = String(cx.first_finisher || "");
+    const finCn = String(cx.first_finisher_cn || "");
+    if ((finKey === "fish" || finKey === "owner" || finKey === "together") && finCn) {
+      const fEl = document.createElement("span");
+      fEl.className = `desire-climax-badge finisher fin-${finKey}`;
+      fEl.textContent = finCn;
+      fEl.title = finKey === "fish"
+        ? `本场由${P()}先到达高潮`
+        : (finKey === "owner" ? `本场由你先缴械` : "本场两人同步到达高潮");
+      box.appendChild(fEl);
+    }
+
+    if (cx.rematch_active) {
+      const rEl = document.createElement("span");
+      rEl.className = "desire-climax-badge rematch";
+      rEl.textContent = "意犹未尽";
+      rEl.title = `${P()}先到了却仍意犹未尽，隐约想再来一轮（体力偏低或达上限后会自动缓下来）`;
+      box.appendChild(rEl);
+    }
+
+    if (!isInstant && cx.stamina_pct != null && Number.isFinite(Number(cx.stamina_pct)) && cx.stamina_cn) {
+      const stPct = Math.max(0, Math.min(100, Math.round(Number(cx.stamina_pct))));
+      const rawTier = String(cx.stamina_tier || "high");
+      const stTier = (rawTier === "high" || rawTier === "mid" || rawTier === "low" || rawTier === "critical" || rawTier === "empty")
+        ? rawTier
+        : "high";
+      const stWrap = document.createElement("span");
+      stWrap.className = `desire-stamina tier-${stTier}`;
+      stWrap.title = `场内临时体力：${cx.stamina_cn}（${stPct}%）；轻抚或缓一缓会慢慢恢复，耗空后仍可继续但不再触发意犹未尽`;
+      const stLbl = document.createElement("span");
+      stLbl.className = "desire-stamina-lbl";
+      stLbl.textContent = "体力";
+      const stTrack = document.createElement("span");
+      stTrack.className = "desire-stamina-bar";
+      const stFill = document.createElement("i");
+      stFill.style.width = `${stPct}%`;
+      stTrack.appendChild(stFill);
+      const stTxt = document.createElement("span");
+      stTxt.className = "desire-stamina-txt";
+      stTxt.textContent = String(cx.stamina_cn);
+      stWrap.append(stLbl, stTrack, stTxt);
+      box.appendChild(stWrap);
+    }
+
+    if (!box.childElementCount) {
+      box.hidden = true;
+    }
+  }
+
+  function renderDesire(d, diffInfo) {
+    const card = $("desireCard");
+    const on = !!d.desire_awakened && Number.isFinite(Number(d.desire));
+    card.hidden = !on;
+    if (!on) {
+      renderDesireClimax(null);
+      renderDesireTraits(null);
+      return;
+    }
+
+    const value = clamp100(d.desire);
+    const shown = normInt(value, 100);
+    const valEl = $("desireValue");
+    const fxLevel = FX ? FX.getLevel() : "off";
+    const diff = diffInfo || { samePersona: false, prevValues: {}, deltas: {} };
+    const prevDesire = diff.samePersona ? diff.prevValues.__desire : Number(valEl.textContent);
+    if (FX) FX.animateNumber(valEl, prevDesire, shown, fxLevel);
+    else valEl.textContent = shown;
+
+    const dDelta = diff.samePersona ? (diff.deltas.__desire || 0) : 0;
+    if (dDelta && FX) {
+      const scoreWrap = valEl.parentElement;
+      FX.spawnDeltaPop(scoreWrap, dDelta, false, fxLevel);
+      FX.flashElement(valEl, dDelta < 0, fxLevel);
+    }
+
+    $("desireStage").textContent = d.desire_stage || "";
+    $("desireFill").style.width = `${value}%`;
+    const status = [];
+    if (d.desire_adult_status) status.push(d.desire_adult_status);
+    if (d.desire_adult_group_label) status.push(d.desire_adult_group_label);
+    if (
+      d.mode === "calm"
+      && Number(d.doubt_level || 0) >= 2
+      && !String(d.desire_adult_status || "").includes("不可用")
+    ) {
+      status.push("高怀疑暂收");
+    }
+    if (d.desire_unsatisfied) {
+      status.push(
+        d.desire_unsatisfied_mode === "be_pushed"
+          ? "欲求不满 · 憋不住想被你按住"
+          : "欲求不满 · 憋不住想把你按住",
+      );
+    }
+    if (d.desire_bond_full === false) status.push("关系未满，正在退潮");
+    if (d.desire_satiated) status.push("饱和中 · 收益减半");
+    $("desireStatus").textContent = status.join(" · ");
+    $("desireHint").textContent = "已解锁";
+    renderDesireClimax(d);
+    renderDesireTraits(d);
+
+    const ul = $("desireLog");
+    ul.replaceChildren();
+    const rows = Array.isArray(d.desire_log) ? d.desire_log.slice(-5) : [];
+    if (!rows.length) {
+      const li = document.createElement("li");
+      li.className = "empty";
+      li.textContent = "还没有记录到涨落。";
+      ul.appendChild(li);
+      return;
+    }
+    [...rows].reverse().forEach((row) => {
+      const li = document.createElement("li");
+      const why = document.createElement("span");
+      why.textContent = row.why || "变化";
+      const delta = document.createElement("b");
+      const n = Number(row.d || 0);
+      delta.className = n >= 0 ? "up" : "down";
+      delta.textContent = `${n >= 0 ? "+" : ""}${n.toFixed(1)} · ${fmtAgo(row.ts)}`;
+      li.append(why, delta);
+      ul.appendChild(li);
+    });
+  }
+
+  /** 合并相邻的普通「说话」事件（30 分钟内），避免连聊几句刷满整张表 */
+  function groupRecentEvents(list) {
+    const rev = [...(list || [])].reverse();
+    const out = [];
+    rev.forEach((e) => {
+      if (!e) return;
+      const isChat = (e.n === "user_msg" || e.cn === "说话");
+      const prev = out[out.length - 1];
+      if (
+        isChat
+        && prev
+        && prev._isChat
+        && Math.abs(Number(prev.ts || 0) - Number(e.ts || 0)) <= 1800
+      ) {
+        prev._count += 1;
+        Object.entries(e.d || {}).forEach(([k, v]) => {
+          prev._sum[k] = (prev._sum[k] || 0) + Number(v || 0);
+        });
+        return;
+      }
+      const sum = {};
+      Object.entries(e.d || {}).forEach(([k, v]) => {
+        sum[k] = Number(v || 0);
+      });
+      out.push({
+        n: e.n || "",
+        cn: e.cn || e.n || "",
+        ts: Number(e.ts || 0),
+        _isChat: isChat,
+        _count: 1,
+        _sum: sum,
+      });
+    });
+    return out;
+  }
+
+  const NEG_DIMS = new Set(["stress", "fatigue", "blame", "doubt"]);
+
+  function renderEvents(list) {
+    const ul = $("eventList");
+    ul.replaceChildren();
+    const rows = groupRecentEvents(list);
+    const cols = $("eventCols");
+    if (cols) cols.hidden = rows.length === 0;
+    $("eventEmpty").hidden = rows.length > 0;
+    rows.forEach((e) => {
+      const entries = Object.entries(e._sum)
+        .map(([k, v]) => [k, Math.round(v * 10) / 10])
+        .filter(([, v]) => v !== 0)
+        .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+        .slice(0, 3);
+      const li = document.createElement("li");
+      const nameEl = document.createElement("span");
+      nameEl.className = "ev-name";
+      const label = e._count > 1 ? `${e.cn} ×${e._count}` : e.cn;
+      nameEl.textContent = label;
+      nameEl.title = label;
+
+      const deltaEl = document.createElement("span");
+      deltaEl.className = "ev-delta";
+      const plainParts = [];
+      entries.forEach(([k, v], idx) => {
+        if (idx > 0) deltaEl.append(" · ");
+        const txt = `${DIM_CN[k] || k} ${v > 0 ? "+" : ""}${v}`;
+        plainParts.push(txt);
+        const chip = document.createElement("em");
+        const isWarn = NEG_DIMS.has(k) ? v > 0 : v < 0;
+        chip.className = isWarn ? "ev-neg" : "ev-pos";
+        chip.textContent = txt;
+        deltaEl.appendChild(chip);
+      });
+      deltaEl.title = plainParts.join(" · ");
+
+      const timeEl = document.createElement("span");
+      timeEl.className = "ev-time";
+      timeEl.textContent = e.ts ? fmtAgo(e.ts) : "";
+      li.append(nameEl, deltaEl, timeEl);
+      ul.appendChild(li);
+    });
+    ul.scrollTop = 0;
+  }
+  function renderRecent(list, fromHistory) {
+    const ol = $("recent");
+    ol.replaceChildren();
+    $("recentHint").textContent = fromHistory ? "最新在上 · 来自对话历史" : "最新在上 · 只记私聊";
+
+    let shown = 0;
+    // 最新对话置顶，打开面板就能直接看到刚说过的话（与「最近的变化」「最近涨落」同序）
+    [...list].reverse().forEach((m) => {
+      const { quote, text } = splitQuote(m.t);
+      if (!text && !quote) return; // 纯图片 / 纯标记的一行不显示
+      if (m.r === "bot" && /^(?:output stopped\.?|AstrBot 请求失败[\s\S]*)$/i.test(text)) return;
+      const li = document.createElement("li");
+      li.dataset.who = m.r === "bot" ? "bot" : "user";
+      // 对话历史里没有时间戳，用"此前"占位，避免显示 1970
+      const when = m.ts ? fmtAgo(m.ts) : "此前";
+      const who = document.createElement("span");
+      who.className = "who";
+      who.textContent = `${m.r === "bot" ? P() : "你"} · ${when}`;
+      li.appendChild(who);
+      if (quote) {
+        const qEl = document.createElement("span");
+        qEl.className = "quote";
+        qEl.textContent = quote;
+        qEl.title = quote;
+        li.appendChild(qEl);
+      }
+      if (text) {
+        const what = document.createElement("span");
+        what.className = "what";
+        what.textContent = text;
+        li.appendChild(what);
+      }
+      ol.appendChild(li);
+      shown += 1;
+    });
+    ol.scrollTop = 0;
+    $("recentEmpty").hidden = shown > 0;
+  }
+
+  function renderInject(map) {
+    const ul = $("injectList");
+    ul.replaceChildren();
+    const entries = Object.entries(map || {});
+    $("injectEmpty").hidden = entries.length > 0;
+    entries
+      .sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0))
+      .forEach(([umo, info]) => {
+        const parts = String(umo).split(":");
+        const label = parts.length >= 3 ? `${parts[1] === "GroupMessage" ? "群" : "私聊"} · ${parts[2]}` : umo;
+        const li = document.createElement("li");
+        li.innerHTML = `<span class="umo"></span><span class="when"></span>`;
+        li.querySelector(".umo").textContent = label;
+        li.querySelector(".when").textContent = fmtAgo(info.ts);
+        ul.appendChild(li);
+      });
+  }
+
+  function topAngerTarget(list) {
+    return (Array.isArray(list) ? list : [])
+      .filter((t) => t && t.label)
+      .sort((a, b) => Number(b.blame || 0) - Number(a.blame || 0))[0] || null;
+  }
+
+  /** 主徽章文字：日常且没有明显心情时写“日常”，别写“平常/平静”绕人。 */
+  function moodText(d) {
+    const mood = d.mood_cn || "平常";
+    if (mood === "平常" && d.mode === "calm") return "日常";
+    return mood;
+  }
+
+  function applyMode(mode, knot, targets, modeTag) {
+    const m = MODES[mode] || MODES.calm;
+    document.documentElement.style.setProperty("--mode", m.color);
+    document.documentElement.style.setProperty("--mode-soft", hexToSoft(m.color));
+    // 第一枚 badge 显示“心情”（黏人/开心/累了…），颜色仍按责怪档走；
+    // 第二枚 badge 显示“责怪档”（日常=没在生气/委屈/生气…）。
+    // 心结：责怪被夹在 40，档位会永远停在「委屈」。不标出来，
+    // 用户只会看到一个找不到出处的委屈徽章。
+    const stuck = !!knot && mode === "wronged";
+    const who = mode === "angry" ? topAngerTarget(targets) : null;
+    const target = who ? `·对${String(who.label).slice(0, 8)}` : "";
+    const tag = String(modeTag || m.tag || m.cn || "").replace(/·旧账$/, "");
+    const tagText = stuck ? `${tag}·旧账` : `${tag}${target}`;
+    const tagBadge = $("moodBadge");
+    // 日常不显示“没在生气”第二枚：主徽章已经说清心情，下面再写一遍
+    // 只会变成「黏人 · 没在生气 · 期待 0 · 责怪 0」。委屈/生气/害怕/回避
+    // 才需要这枚副标签。
+    tagBadge.style.display = (mode === "calm" && !stuck && !who) ? "none" : "";
+    tagBadge.textContent = tagText;
+    tagBadge.title = stuck
+      ? "责怪已经停在 40（心结），不会再自己往下掉：哄/道歉，或 /心 calm 才能解"
+      : who
+        ? `${P()}在生 ${who.label} 的气（责怪贡献 ${Math.round(who.blame || 0)}）；对其他人只是委屈/难受`
+        : `责怪档：${m.cn}${mode === "calm" ? "（没在生气）" : ""}`;
+    $("modeBadge").dataset.mode = mode;
+  }
+
+  /** 责怪那一行：数值 + 心结说明 + 最近一次责怪的原句（她"说不出来由"时就靠它）。
+   *  返回空串表示这一行不该出现——和「倾向」合并在同一个虚线框里，不再单独占一块。 */
+  function blameInfo(d) {
+    const blame = Number(d.blame || 0);
+    if (!(blame > 0)) return "";
+    const floor = Number(d.blame_floor || 0);
+    // 和 /心 status 用同一套拆法：40 是心结底，超出的才是新账。
+    const parts = [floor > 0 && blame >= floor + 0.5
+      ? `${Math.round(blame)}/100（心结 ${Math.round(floor)} + 另 ${Math.round(blame - floor)}）`
+      : `${Math.round(blame)}/100`];
+    const fade = Number(d.blame_fade_per_6h || 8);
+    if (d.mind_knot) {
+      parts.push("心结：不哄不会掉（/心 calm 可解）");
+    } else if (d.next_fade_ts) {
+      const left = Math.max(0, Number(d.next_fade_ts) - Number(d.now || 0));
+      parts.push(left > 0 ? `${fmtSpan(left)}后 −${fade}` : `下一次心跳 −${fade}`);
+    }
+    const log = Array.isArray(d.blame_log) ? d.blame_log : [];
+    const last = log[log.length - 1];
+    if (last && last.t) {
+      const text = String(last.t);
+      let where = "私聊";
+      if (last.g) {
+        // 0.3.6 起记了"谁说的"：鱼主（或自定义称呼） / 群友昵称；老状态没有 o/w，就只写群里。
+        if (last.o === false) where = last.w ? `群里·${last.w}` : "群里·群友";
+        else if (last.o === true) where = `群里·${IDENTITY.owner_call || "鱼主"}`;
+        else where = "群里";
+      }
+      const shown = text.length > 24 ? `${text.slice(0, 24)}…` : text;
+      parts.push(`最近：${fmtClock(last.ts)} ${where}「${shown}」`);
+    }
+    return parts.join(" · ");
+  }
+
+  /** 怀疑那一行：与「责怪」行口径一致，doubt >= 1 即展示潜伏/活跃数值与起因，0 时隐身。
+   *  数值与五环/顶栏统一向下取整（normInt），避免 24.9 显示「25/100（未到 25 线）」或 54.9 显示 55。 */
+  function doubtInfo(d) {
+    const level = Number(d.doubt_level || 0);
+    const val = Number(d.doubt || 0);
+    const shown = normInt(val, 100);
+    if (!(shown >= 1)) return "";
+    if (!(level > 0) || val < 25) {
+      const parts = [`${shown}/100（未到 25 线）`];
+      if (d.doubt_reasons) parts.push(`起因：${toYou(d.doubt_reasons)}`);
+      return parts.join(" · ");
+    }
+    const kindMap = level >= 2
+      ? { catch: "不太相信", insecure: "胡思乱想", guarded: "心存戒备" }
+      : { catch: "有点怀疑", insecure: "有点多心", guarded: "有点戒心" };
+    const codeFallback = level === 1 && d.doubt_code === "goodnight_group" ? "不太买账" : "";
+    const cn = d.doubt_cn || codeFallback || kindMap[d.doubt_kind] || (level >= 2 ? "不太相信" : "有点怀疑");
+    const parts = [`${cn} ${shown}/100`];
+    if (d.doubt_suppressed) parts.push("当前主情绪优先");
+    if (d.doubt_reasons) parts.push(`起因：${toYou(d.doubt_reasons)}`);
+    if (level >= 2 && d.desire_awakened && d.mode === "calm" && !d.doubt_suppressed) parts.push("暂收隐藏欲");
+    return parts.join(" · ");
+  }
+
+  /** 九维图例：把九个轴的名字和当前值列出来，避免"责任/责怪"这种误会；支持与雷达悬停双向联动 */
+  function syncLegendHover(dimKey) {
+    const box = $("radarLegend");
+    if (!box) return;
+    box.querySelectorAll("span[data-dim]").forEach((el) => {
+      el.classList.toggle("active", !!dimKey && el.dataset.dim === dimKey);
+    });
+  }
+
+  function renderRadarLegend(d) {
+    const box = $("radarLegend");
+    const existing = {};
+    box.querySelectorAll("span[data-dim]").forEach((el) => {
+      existing[el.dataset.dim] = el;
+    });
+    const rebuild = Object.keys(existing).length !== DRIVE_ORDER.length;
+    if (rebuild) box.replaceChildren();
+
+    DRIVE_ORDER.forEach((k) => {
+      const v = Number((d.drives || {})[k]) || 0;
+      const dm = Number((d.display_max || {})[k]) || 100;
+      const pct = normInt(v, dm);
+      let s = rebuild ? null : existing[k];
+      let nameEl;
+      let numEl;
+      if (!s) {
+        s = document.createElement("span");
+        s.dataset.dim = k;
+        const dot = document.createElement("i");
+        nameEl = document.createElement("em");
+        numEl = document.createElement("b");
+        s.append(dot, nameEl, document.createTextNode(" "), numEl);
+        s.addEventListener("pointerenter", (e) => {
+          if (e.pointerType !== "mouse") return;
+          syncLegendHover(k);
+          if (FX && FX.radar) FX.radar.setHoverByKey(k);
+        });
+        s.addEventListener("pointerleave", (e) => {
+          if (e.pointerType !== "mouse") return;
+          syncLegendHover("");
+          if (FX && FX.radar) FX.radar.setHoverByKey("");
+        });
+        s.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (FX && FX.radar && typeof FX.radar.toggleHoverByKey === "function") {
+            FX.radar.toggleHoverByKey(k);
+          }
+        });
+        box.appendChild(s);
+      } else {
+        nameEl = s.querySelector("em");
+        numEl = s.querySelector("b");
+      }
+
+      if (nameEl) nameEl.textContent = (d.drives_cn && d.drives_cn[k]) || k;
+      if (numEl) numEl.textContent = pct;
+
+      const tone = FX ? FX.semanticTone(k, pct, clamp100(v), d) : null;
+      if (tone && tone.color) {
+        s.dataset.tone = tone.tone;
+        s.style.setProperty("--dim-color", tone.color);
+      } else {
+        s.removeAttribute("data-tone");
+        s.style.removeProperty("--dim-color");
+      }
+    });
+
+    if (FX && FX.radar && typeof FX.radar.getHoveredKey === "function") {
+      syncLegendHover(FX.radar.getHoveredKey());
+    }
+  }
+
+  function hexToSoft(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, 0.14)`;
+  }
+
+  /* ---------------- 主流程 ---------------- */
+
+  /* 单块渲染失败不该把整页拖黑：每张卡各自兜底，剩下的照常显示 */
+  function guard(label, fn) {
+    try {
+      fn();
+    } catch (e) {
+      console.error(`[鱼的心] ${label} 渲染失败`, e);
+    }
+  }
+
+  function renderSleepStage(stageInfo) {
+    const card = $("nightCard");
+    if (!card) return;
+    const enabled = stageInfo && stageInfo.enabled;
+    const plan = stageInfo && Array.isArray(stageInfo.plan) ? stageInfo.plan : [];
+    const asleep = enabled && plan.length > 0;
+    // 卡片常显；空格只隐藏图表区，显示引导，避免「看起来没有这个功能」
+    const ganttBox = $("nightGantt");
+    const axisBox = card.querySelector(".night-axis");
+    const lawsBox = card.querySelector(".night-laws");
+    const emptyBox = $("nightEmpty");
+    if (ganttBox) ganttBox.hidden = !asleep;
+    if (axisBox) axisBox.hidden = !asleep;
+    if (lawsBox) lawsBox.hidden = !asleep;
+    if (emptyBox) emptyBox.hidden = asleep;
+    const nowEl = $("nightNow");
+    if (!asleep) {
+      if (nowEl) {
+        nowEl.textContent = "清醒中 · 等待入睡";
+        nowEl.classList.remove("is-rem");
+        nowEl.title = "入睡后按入睡/起床时刻现算睡眠阶段";
+      }
+      return;
+    }
+    const gantt = $("nightGantt");
+    if (nowEl) {
+      const now = stageInfo.stage;
+      nowEl.textContent = stageInfo.describe || (now ? now.label : "清醒中");
+      nowEl.classList.toggle("is-rem", !!(now && now.key === "rem"));
+      nowEl.title = now
+        ? `第 ${(now.cycle || 0) + 1} 个周期 · 剩余 ${Math.round((now.remaining || 0) / 60)} 分钟${now.key === "rem" ? " · 此刻在做梦" : ""}`
+        : "";
+    }
+    if (gantt) {
+      const span = Math.max(1, (stageInfo.wake_ts || 0) - (stageInfo.bed_ts || 0));
+      const frag = document.createDocumentFragment();
+      plan.forEach(function (seg) {
+        const bar = document.createElement("i");
+        bar.className = "night-seg" + (stageInfo.stage && stageInfo.stage.index === seg.index ? " is-now" : "");
+        bar.dataset.key = seg.key;
+        bar.style.width = (((seg.end - seg.start) / span) * 100).toFixed(3) + "%";
+        bar.textContent = String(seg.label || seg.key).slice(0, 2);
+        bar.title = `${seg.label} · ${fmtClock(seg.start)}–${fmtClock(seg.end)}`;
+        frag.appendChild(bar);
+      });
+      gantt.replaceChildren(frag);
+    }
+    if ($("nightBed")) $("nightBed").textContent = fmtClock(stageInfo.bed_ts);
+    if ($("nightWake")) $("nightWake").textContent = fmtClock(stageInfo.wake_ts);
+    if ($("nightCursor")) $("nightCursor").textContent = stageInfo.stage ? "现在" : "已醒";
+    if ($("nightHint")) $("nightHint").textContent = stageInfo.kind === "nap" ? "午睡 · 浅睡 + 短 REM" : "入睡 / 起床时刻现算";
+  }
+
+  // 日记本翻页状态：数据每次 render 重置，翻页只改索引不动数据
+  let DIARY_ROWS = [];
+  let DIARY_INDEX = 0;
+
+  function diaryWeekday(day) {
+    // day 形如 2026-12-09；无效日期返回空串
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day || ""));
+    if (!m) return "";
+    const d = new Date(+m[1], +m[2] - 1, +m[3]);
+    const names = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    return names[d.getDay()] || "";
+  }
+
+  function paintDiaryLeaf() {
+    const row = DIARY_ROWS[DIARY_INDEX];
+    if (!row) return;
+    const book = $("diaryBook");
+    if (book) {
+      book.classList.add("is-turning");
+      window.setTimeout(() => book.classList.remove("is-turning"), 260);
+    }
+    // 左页：日期大字 + 星期 + 心情 + 素材来源（全部 textContent，正文来自 LLM）
+    const leaf = $("diaryLeaf");
+    if (leaf) {
+      leaf.replaceChildren();
+      const wk = document.createElement("div");
+      wk.className = "leaf-week";
+      wk.textContent = diaryWeekday(row.day) + (row.pinned ? " · 已钉住" : "");
+      const dd = document.createElement("div");
+      dd.className = "leaf-day";
+      dd.textContent = String(row.day || "").slice(-2);
+      const ym = document.createElement("div");
+      ym.className = "leaf-ym";
+      ym.textContent = String(row.day || "").slice(0, 7);
+      const mood = document.createElement("div");
+      mood.className = "leaf-mood";
+      mood.textContent = row.mood || "—";
+      const src = document.createElement("div");
+      src.className = "leaf-src";
+      src.textContent = row.src ? "素材：" + row.src : "素材：真实记忆与梦";
+      const sign = document.createElement("div");
+      sign.className = "leaf-sign";
+      sign.textContent = "念";
+      leaf.append(wk, dd, ym, mood, src, sign);
+    }
+    // 右页：正文按换行拆段，逐段 textContent
+    if ($("diaryDay")) $("diaryDay").textContent = row.day || "";
+    if ($("diaryMood")) $("diaryMood").textContent = row.mood || "";
+    const prose = $("diaryProse");
+    if (prose) {
+      prose.replaceChildren();
+      const paras = String(row.text || "").split(/\n+/).map(s => s.trim()).filter(Boolean);
+      paras.forEach(function (p, i) {
+        const para = document.createElement("p");
+        if (i === 0) para.className = "lead";
+        para.textContent = p;
+        prose.appendChild(para);
+      });
+    }
+    if ($("diaryLeftNum")) $("diaryLeftNum").textContent = "— " + (DIARY_INDEX * 2 + 1) + " —";
+    if ($("diaryRightNum")) $("diaryRightNum").textContent = "— " + (DIARY_INDEX * 2 + 2) + " —";
+    if ($("diaryPager")) $("diaryPager").textContent = "第 " + (DIARY_INDEX + 1) + " / " + DIARY_ROWS.length + " 篇";
+    if ($("diaryPrev")) $("diaryPrev").disabled = DIARY_INDEX === 0;
+    if ($("diaryNext")) $("diaryNext").disabled = DIARY_INDEX === DIARY_ROWS.length - 1;
+    // 页码圆点
+    const dots = $("diaryDots");
+    if (dots) {
+      dots.replaceChildren();
+      DIARY_ROWS.forEach(function (_, i) {
+        const dot = document.createElement("button");
+        dot.type = "button";
+        dot.className = "diary-dot" + (i === DIARY_INDEX ? " on" : "");
+        dot.title = DIARY_ROWS[i].day || "";
+        dot.addEventListener("click", () => { DIARY_INDEX = i; paintDiaryLeaf(); });
+        dots.appendChild(dot);
+      });
+    }
+  }
+
+  function renderDiary(entries) {
+    const card = $("diaryCard");
+    if (!card) return;
+    DIARY_ROWS = Array.isArray(entries) ? entries : [];
+    DIARY_INDEX = DIARY_ROWS.length ? DIARY_INDEX : 0;
+    if (DIARY_INDEX >= DIARY_ROWS.length) DIARY_INDEX = DIARY_ROWS.length - 1;
+    const hasRows = DIARY_ROWS.length > 0;
+    const empty = $("diaryEmpty");
+    const book = $("diaryBook");
+    const controls = card.querySelector(".diary-controls");
+    if (empty) empty.hidden = hasRows;
+    if (book) book.hidden = !hasRows;
+    if (controls) controls.hidden = !hasRows;
+    if (!hasRows) return;
+    bindDiaryNav();
+    paintDiaryLeaf();
+  }
+
+  // 翻页按钮只绑定一次（用标记，避免每次 render 累加监听器）
+  let DIARY_NAV_BOUND = false;
+  function bindDiaryNav() {
+    if (DIARY_NAV_BOUND) return;
+    const prev = $("diaryPrev"), next = $("diaryNext");
+    if (!prev || !next) return;
+    prev.addEventListener("click", () => {
+      if (DIARY_INDEX > 0) { DIARY_INDEX--; paintDiaryLeaf(); }
+    });
+    next.addEventListener("click", () => {
+      if (DIARY_INDEX < DIARY_ROWS.length - 1) { DIARY_INDEX++; paintDiaryLeaf(); }
+    });
+    DIARY_NAV_BOUND = true;
+  }
+
+  function renderSpecialDays(sd, vibe, identity, dream) {
+    const box = $("specialStrip");
+    if (!box) return;
+    box.replaceChildren();
+    const pills = [];
+    const id = (identity && typeof identity === "object") ? identity : IDENTITY;
+    const fishSym = id.fish_symbol || "♀";
+    const fishPro = id.fish_pronoun || "她";
+    const ownerSym = id.owner_symbol || "♂";
+    const ownerPro = id.owner_pronoun || "他";
+    const fishCall = String(id.fish_call || "").trim();
+    const ownerCall = String(id.owner_call || "").trim();
+    const fishPill = fishCall ? `${fishCall} ${fishSym}` : `鱼 ${fishSym}${fishPro}`;
+    const ownerPill = ownerCall ? `${ownerCall} ${ownerSym}` : `鱼主 ${ownerSym}${ownerPro}`;
+    const fishTip = fishCall
+      ? `${fishCall}（${id.fish_label || "女"}·${fishPro}）`
+      : `鱼（${id.fish_label || "女"}·${fishPro}）`;
+    const ownerTip = ownerCall
+      ? `${ownerCall}（${id.owner_label || "男"}·${ownerPro}）`
+      : `鱼主（${id.owner_label || "男"}·${ownerPro}）`;
+    pills.push({
+      text: `${fishPill} · ${ownerPill}`,
+      cls: "special-pill identity editable",
+      title: `称呼与性别设定：${fishTip}／${ownerTip}（点击可快捷修改性别）`,
+      interactive: "identity",
+    });
+    if (vibe && vibe.enabled && vibe.label) {
+      const note = vibe.note ? `${vibe.note} · ` : "";
+      const tip = note + (vibe.hint || "") + (vibe.suppressed ? "（当前情绪或压力下暂隐身）" : "");
+      const clsParts = ["special-pill", "vibe"];
+      if (vibe.disturbed) clsParts.push("disturbed");
+      if (vibe.suppressed) clsParts.push("muted");
+      pills.push({
+        text: `今日气象 · ${vibe.label}`,
+        cls: clsParts.join(" "),
+        title: tip,
+      });
+    }
+    if (dream && dream.enabled && dream.has_dream && dream.label) {
+      const when = dream.is_nap ? "补睡梦境" : "昨夜梦境";
+      const status = dream.shared
+        ? "已说起"
+        : (dream.clarity_cn || (dream.clarity === "forgotten" ? "已淡忘" : "还记得"));
+      const muted = dream.shared || dream.clarity === "forgotten";
+      const memNote = dream.used_memory ? " · 混进了一点旧回忆" : "";
+      const p = id.fish_pronoun || "她";
+      pills.push({
+        text: `${when} · ${dream.label}（${status}）`,
+        cls: muted ? "special-pill dream muted" : "special-pill dream",
+        title: `${p}醒来记得一个「${dream.label}」${memNote}；具体梦到什么留到聊天里听${p}自己说（私聊发 /心 梦 可偷看）`,
+      });
+    }
+    if (sd && sd.enabled && sd.has_any) {
+      const metDays = Number(sd.met_days || 0);
+      if (metDays > 0) {
+        pills.push({ text: `相识第 ${metDays} 天`, cls: "special-pill", title: sd.met_date ? `自 ${sd.met_date} 起` : "" });
+      }
+      const todayItems = Array.isArray(sd.today_items) ? sd.today_items : [];
+      if (todayItems.length) {
+        todayItems.slice(0, 2).forEach((it) => {
+          const name = String(it.name || "");
+          const label = name.startsWith("相识") ? `今天 · ${name}` : `今天是 ${name}`;
+          pills.push({ text: label, cls: "special-pill today", title: it.date ? `日期：${it.date}` : "" });
+        });
+      } else if (sd.nearest && sd.nearest.name) {
+        const left = Number(sd.nearest.days_left || 0);
+        pills.push({
+          text: `距 ${sd.nearest.name} 还有 ${left} 天`,
+          cls: "special-pill",
+          title: sd.nearest.date ? `日期：${sd.nearest.date}` : "",
+        });
+      }
+    }
+    if (!pills.length) {
+      box.hidden = true;
+      return;
+    }
+    pills.forEach((p) => {
+      if (p.interactive === "identity") {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = p.cls || "special-pill identity editable";
+        btn.textContent = p.text;
+        btn.setAttribute("aria-haspopup", "dialog");
+        btn.setAttribute("aria-controls", "idModal");
+        if (p.title) btn.title = p.title;
+        btn.addEventListener("click", openIdentityEditor);
+        box.appendChild(btn);
+        return;
+      }
+      const span = document.createElement("span");
+      span.className = p.cls || "special-pill";
+      span.textContent = p.text;
+      if (p.title) span.title = p.title;
+      box.appendChild(span);
+    });
+    box.hidden = false;
+  }
+
+  function renderPromises(rows, enabled) {
+    const wrap = $("promiseWrap");
+    const list = $("promiseList");
+    if (!wrap || !list) return;
+    list.replaceChildren();
+    if (!enabled || !Array.isArray(rows) || !rows.length) {
+      wrap.hidden = true;
+      return;
+    }
+    const hint = $("promiseHint");
+    if (hint) hint.textContent = `${rows.length} 条`;
+    rows.forEach((r) => {
+      const li = document.createElement("li");
+      li.className = "promise-item";
+      const txt = document.createElement("span");
+      txt.className = "promise-text";
+      txt.textContent = String(r.text || "");
+      const age = document.createElement("span");
+      age.className = "promise-age";
+      age.textContent = fmtAgo(r.ts) + (r.src === "auto" ? " · 自动记住" : "");
+      li.append(txt, age);
+      list.appendChild(li);
+    });
+    wrap.hidden = false;
+  }
+
+  function render(d) {
+    applyIdentity(d.identity);
+    guard("人格切换", () => renderPersonaSelector(d));
+    guard("壁纸", () => syncWallpaperFromMeta(d.wallpaper));
+    applyMode(d.mode, d.mind_knot, d.anger_targets, d.mode_tag_cn);
+    document.body.dataset.mode = d.mode;
+
+    $("modeBadge").textContent = moodText(d);
+    $("modeBadge").title =
+      `${P()}的心情：${moodText(d)}；外圈颜色按责怪档：${MODES[d.mode]?.cn || d.mode}`;
+    const ver = d.plugin_version ? `v${d.plugin_version} · ` : "";
+    const mp = getPersonaFlags(d);
+    let subNote = "";
+    if (mp.removed) {
+      subNote = " · 该人格已从 AstrBot 移除，以下为历史心境存档";
+    } else if (mp.uninitialized) {
+      subNote = " · 尚未和这位人格聊过天（初始心境）";
+    } else if (mp.dormant) {
+      subNote = " · 休眠冻结中";
+    }
+    // 心情和责怪档已经在两枚徽章上；副标题常驻三条快变量数值（期待 / 责怪 / 怀疑）。
+    $("subtitle").textContent =
+      `${ver}期待 ${Math.round(d.expectation)} · 责怪 ${Math.round(d.blame)} · 怀疑 ${normInt(d.doubt || 0, 100)}${subNote}`;
+    $("tickHint").textContent = mp.uninitialized
+      ? "尚未互动"
+      : (mp.dormant ? `心跳 ${fmtAgo(d.last_tick)} · 休眠` : `心跳 ${fmtAgo(d.last_tick)}`);
+    guard("特别的日子", () => renderSpecialDays(d.special_days, d.daily_vibe, d.identity, d.dream));
+    guard("睡眠阶段", () => renderSleepStage(d.sleep_stage));
+    guard("她的日记", () => renderDiary(d.diary));
+
+    const hint = d.hint || "";
+    let blameText = "";
+    let doubtText = "";
+    guard("责怪行", () => { blameText = blameInfo(d); });
+    guard("怀疑行", () => { doubtText = doubtInfo(d); });
+    $("tendencyRow").hidden = !hint;
+    $("tendencyText").textContent = hint;
+    $("blameLine").hidden = !blameText;
+    $("blameText").textContent = blameText;
+    if ($("doubtLine")) {
+      $("doubtLine").hidden = !doubtText;
+      $("doubtText").textContent = doubtText;
+    }
+    $("tendency").hidden = !hint && !blameText && !doubtText;
+
+    const personaKey = MULTI_PERSONA
+      ? String((d.persona && d.persona.id) || SELECTED_PERSONA_ID || "")
+      : "__single__";
+    const isPersonaSwitch = LAST_RENDERED_PERSONA_KEY !== "" && LAST_RENDERED_PERSONA_KEY !== personaKey;
+    LAST_RENDERED_PERSONA_KEY = personaKey;
+    LAST_RENDER_DATA = d;
+    const diffInfo = FX
+      ? FX.diffSnapshot(personaKey, collectNumericSnapshot(d))
+      : { samePersona: false, prevValues: {}, deltas: {} };
+
+    const drives = { ...d.drives, _cn: d.drives_cn || {}, _max: d.display_max || {} };
+    guard("雷达", () => drawRadar(drives, d, isPersonaSwitch));
+    guard("图例", () => renderRadarLegend(d));
+    guard("此刻", () => renderVitals(d, diffInfo));
+    guard("隐藏的欲", () => renderDesire(d, diffInfo));
+    guard("念头", () => {
+      renderThoughts(d.thoughts || [], d.recent_rewards || [],
+        d.settle_cooldown_left, d.last_let_go);
+    });
+    guard("小约定", () => renderPromises(d.promises || [], d.promises_enabled));
+    guard("主动说话", () => renderProactive(d));
+    // recent 全是单边（历史遗留）时，改用 AstrBot 的真实对话历史
+    const recent = Array.isArray(d.recent) ? d.recent : [];
+    const history = Array.isArray(d.history) ? d.history : [];
+    const hasBot = recent.some((m) => m.r === "bot");
+    guard("最近说过的话", () => {
+      if (hasBot || !history.length) {
+        renderRecent(recent.slice(-12), false);
+      } else {
+        renderRecent(history.slice(-12), true);
+      }
+    });
+    guard("最近的变化", () => renderEvents(d.recent_events || []));
+    guard("心境报到簿", () => renderInject(d.inject_state || {}));
+
+    $("grid").hidden = false;
+    $("errorCard").hidden = true;
+    LAST_LOAD_TS = Date.now();
+    guard("氛围动效", () => {
+      if (FX) FX.applyHeartAndAtmosphere(d);
+    });
+  }
+
+  function fail(msg) {
+    $("errorText").textContent = msg;
+    $("errorCard").hidden = false;
+    $("grid").hidden = true;
+  }
+
+  async function fetchState(personaId) {
+    const pid = String(personaId || "").trim();
+    if (pid) {
+      if (typeof VIEW.apiPost === "function") {
+        try {
+          const res = await VIEW.apiPost(API_STATE, { persona_id: pid });
+          if (!res || res.ok !== false) return res;
+          const errMsg = String(res.error || "");
+          if (!/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+            return res;
+          }
+        } catch (e) {
+          const errMsg = String((e && e.message) || e || "");
+          if (!/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+            throw e;
+          }
+        }
+      }
+      if (typeof VIEW.apiGet === "function") {
+        try {
+          const res = await VIEW.apiGet(`${API_STATE}?persona_id=${encodeURIComponent(pid)}`);
+          if (!res || res.ok !== false) return res;
+          const errMsg = String(res.error || "");
+          if (!/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+            return res;
+          }
+        } catch (e) {
+          const errMsg = String((e && e.message) || e || "");
+          if (!/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+            throw e;
+          }
+        }
+        return await VIEW.apiGet(API_STATE);
+      }
+    }
+    if (typeof VIEW.apiGet === "function") {
+      return await VIEW.apiGet(API_STATE);
+    }
+    if (typeof VIEW.apiPost === "function") {
+      return await VIEW.apiPost(API_STATE, {});
+    }
+    throw new Error("当前页面桥接对象不支持请求状态接口");
+  }
+
+  async function load(opts) {
+    const seq = ++LOAD_SEQ;
+    const switching = !!(opts && opts.switching);
+    const pickerWrap = $("personaSelectWrap");
+    if (switching && pickerWrap) pickerWrap.setAttribute("aria-busy", "true");
+    try {
+      let data;
+      if (!VIEW) VIEW = await waitForBridge();
+      if (seq !== LOAD_SEQ) return;
+
+      if (VIEW && (typeof VIEW.apiGet === "function" || typeof VIEW.apiPost === "function")) {
+        syncTheme(VIEW);
+        data = await fetchState(SELECTED_PERSONA_ID);
+      } else if (typeof window.__FISH_HEART_DEMO__ === "object") {
+        data = window.__FISH_HEART_DEMO__; // 本地预览
+      } else {
+        throw new Error(
+          "等不到 AstrBot 的页面桥接脚本（/api/plugin/page/bridge-sdk.js）。\n" +
+          "通常是 AstrBot 版本不支持插件页面，或这个页面被直接打开、没有经过面板。",
+        );
+      }
+      if (seq !== LOAD_SEQ) return;
+      if (data && data.ok === false) {
+        throw new Error(data.error || "读取状态失败");
+      }
+      const payload = data && data.data ? data.data : data;
+      if (!payload || !payload.drives) throw new Error("返回数据里没有驱动数值");
+      render(payload);
+    } catch (e) {
+      if (seq !== LOAD_SEQ) return;
+      const msg = String(e && e.message ? e.message : e);
+      if (msg.includes("未找到该路由") || /not found/i.test(msg)) {
+        fail(
+          "插件还没有注册页面接口。\n" +
+          "请在插件管理里重载「鱼的心」——接口是在插件加载时注册的，只刷新页面不会生效。",
+        );
+        return;
+      }
+      fail(msg);
+    } finally {
+      if (seq === LOAD_SEQ && pickerWrap) pickerWrap.removeAttribute("aria-busy");
+    }
+  }
+
+  function toast(msg) {
+    const el = $("toast");
+    const text = String(msg || "");
+    el.textContent = text;
+    el.hidden = false;
+    requestAnimationFrame(() => el.classList.add("show"));
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => {
+      el.classList.remove("show");
+      setTimeout(() => { el.hidden = true; }, 320);
+    }, text.length > 22 ? 3200 : 2200);
+  }
+
+  // ---------- 页签切换 ----------
+  let CURRENT_VIEW = "now";
+  function switchView(view) {
+    if (!["now", "diary", "settings"].includes(view)) view = "now";
+    CURRENT_VIEW = view;
+    document.querySelectorAll(".view-tab").forEach(function (b) {
+      b.classList.toggle("active", b.dataset.view === view);
+    });
+    // 页签隔离走 CSS（grid[data-view]），不动 card.hidden——后者由数据渲染独占，
+    // 否则自动刷新 load() 会按数据条件重设 lastCard/desireCard 把页签冲掉。
+    const grid = $("grid");
+    if (grid) {
+      grid.dataset.view = view;
+      grid.hidden = view === "settings";
+    }
+    const settings = $("view-settings");
+    if (settings) settings.hidden = view !== "settings";
+    if (view === "settings") loadDreamConfig();
+  }
+
+  // ---------- 设置页：做梦偏好配置 ----------
+  let DREAM_CONFIG_LOADED = false;
+  const SOURCE_LABELS = {
+    mood: "睡前心绪", thoughts: "小念头", promises: "小约定",
+    recent: "最近对话", memory: "远期记忆",
+  };
+
+  async function loadDreamConfig() {
+    const status = $("dreamStatus");
+    try {
+      if (!VIEW) VIEW = await waitForBridge();
+      if (!VIEW || typeof VIEW.apiGet !== "function") throw new Error("当前环境不支持读取配置");
+      const res = await VIEW.apiGet(API_DREAM_CONFIG);
+      if (res && res.ok === false) throw new Error(res.error || "读取配置失败");
+      const data = (res && res.data) ? res.data : {};
+      // 风格标签按钮：用后端返回的 options 渲染，当前值高亮
+      const wrap = $("dreamStyleTags");
+      if (wrap) {
+        wrap.replaceChildren();
+        const selected = Array.isArray(data.style_tags) ? data.style_tags : [];
+        const options = Array.isArray(data.options) ? data.options : [];
+        options.forEach(function (tag) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "dream-tag" + (selected.includes(tag) ? " on" : "");
+          b.textContent = tag;
+          b.dataset.tag = tag;
+          b.addEventListener("click", () => b.classList.toggle("on"));
+          wrap.appendChild(b);
+        });
+      }
+      const extra = $("dreamExtraTags");
+      if (extra) extra.value = String(data.extra_tags || "") || DREAM_EXTRA_TAGS_DEFAULT;
+      const src = (data.source && typeof data.source === "object") ? data.source : {};
+      document.querySelectorAll("#view-settings [data-source]").forEach(function (cb) {
+        const k = cb.dataset.source;
+        cb.checked = src[k] !== false;
+      });
+      DREAM_CONFIG_LOADED = true;
+      if (status) status.textContent = "";
+    } catch (e) {
+      if (status) status.textContent = "读取失败：" + (e && e.message ? e.message : e);
+    }
+  }
+
+  async function saveDreamConfig() {
+    const status = $("dreamStatus");
+    const btn = $("dreamSave");
+    if (btn) btn.disabled = true;
+    try {
+      if (!VIEW) VIEW = await waitForBridge();
+      if (!VIEW || typeof VIEW.apiPost !== "function") throw new Error("当前环境不支持保存配置");
+      const tags = Array.from(document.querySelectorAll("#dreamStyleTags .dream-tag.on"))
+        .map(b => b.dataset.tag).filter(Boolean);
+      const extra = ($("dreamExtraTags") && $("dreamExtraTags").value) || "";
+      const source = {};
+      document.querySelectorAll("#view-settings [data-source]").forEach(function (cb) {
+        source[cb.dataset.source] = !!cb.checked;
+      });
+      const res = await VIEW.apiPost(API_DREAM_CONFIG, {
+        action: "set", style_tags: tags, extra_tags: extra, source: source,
+      });
+      if (res && res.ok === false) throw new Error(res.error || "保存失败");
+      if (status) status.textContent = "已保存";
+      toast("做梦偏好已保存");
+    } catch (e) {
+      if (status) status.textContent = "保存失败：" + (e && e.message ? e.message : e);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function bindTabs() {
+    document.querySelectorAll(".view-tab").forEach(function (b) {
+      b.addEventListener("click", () => switchView(b.dataset.view));
+    });
+    const save = $("dreamSave");
+    if (save) save.addEventListener("click", saveDreamConfig);
+  }
+
+  async function tick() {
+    const btn = $("btnTick");
+    btn.disabled = true;
+    if (FX) FX.triggerHeartPulse();
+    try {
+      if (!VIEW) VIEW = await waitForBridge();
+      if (!VIEW || typeof VIEW.apiPost !== "function") throw new Error("当前环境不支持调用");
+      const tickPersonaId = MULTI_PERSONA
+        ? (SELECTED_PERSONA_ID || (CURRENT_PERSONA && CURRENT_PERSONA.id) || "")
+        : "";
+      const tickBody = tickPersonaId ? { persona_id: tickPersonaId } : {};
+      const res = await VIEW.apiPost(API_TICK, tickBody);
+      if (res && res.ok === false) {
+        throw new Error(res.error || "心跳失败");
+      }
+      const rdata = (res && res.data && typeof res.data === "object")
+        ? res.data
+        : (res && typeof res === "object" ? res : {});
+      const sent = !!(res && (res.just_sent || rdata.just_sent));
+      const uninitializedSkip = !!(res && (res.uninitialized_skip || rdata.uninitialized_skip));
+      const dormantSkipProactive = !!(res && (res.dormant_skip_proactive || rdata.dormant_skip_proactive));
+      const cfg = rdata.config || {};
+      const tickLimit = Number(cfg.daily_limit ?? 1);
+      const tickCount = Number(rdata.proactive_count || 0);
+      if (rdata.identity) {
+        applyIdentity(rdata.identity);
+      }
+      const p = P();
+      if (uninitializedSkip) {
+        toast("还没和这位人格聊过天，等聊过第一句再跳心跳吧");
+      } else if (dormantSkipProactive) {
+        toast("当前为休眠人格，这次只跳了心跳（不会向其他会话主动发消息）");
+      } else if (sent) {
+        toast(`${p}刚开口了，去看看消息`);
+      } else if (rdata.enabled === false) {
+        toast("总开关已关闭，这次只跳了心跳");
+      } else if (cfg.proactive_enabled === false) {
+        toast("主动说话已关闭，这次只跳了心跳");
+      } else if (Number(cfg.daily_limit ?? 1) <= 0) {
+        toast("每日主动次数为 0，这次只跳了心跳");
+      } else if (tickLimit > 0 && tickCount >= tickLimit) {
+        toast("今天的主动次数已经用完了，这次只跳了心跳");
+      } else if (rdata.sleep?.asleep) {
+        toast(`${p}睡着了，这次只跳了心跳`);
+      } else if (rdata.sleep?.chat_delayed) {
+        toast(`${p}过了入睡点还在陪聊天，这次只跳了心跳`);
+      } else if (cfg.stay_up_blocked) {
+        toast(`${p}已过入睡点（未开启熬夜主动），这次只跳了心跳`);
+      } else if (rdata.mode === "shut") {
+        toast(`${p}在回避，主动说话被冻结，这次只跳了心跳`);
+      } else if (
+        cfg.schedule_mode === "fixed_window"
+        && cfg.fixed_window_valid
+        && cfg.in_fixed_window === false
+      ) {
+        toast(`当前不在固定主动时段（${cfg.window_start || "18:00"}-${cfg.window_end || "22:00"}）内，这次只跳了心跳`);
+      } else {
+        toast("这次没开口（概率/冷却/目标会话格式，详情看日志）");
+      }
+      await load();
+    } catch (e) {
+      toast(`操作失败：${e.message || e}`);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  /* ---------------- 自定义壁纸 ---------------- */
+
+  const WP_CACHE = new Map();
+  let WP_SEQ = 0;
+  let WP_META = null;
+  let WP_COMMITTED = { dataUrl: "", posY: WP_DEFAULT_POS_Y, isDefault: true, rev: "" };
+  const WP_EDITOR = {
+    open: false,
+    scope: "global",
+    pendingDataUrl: "",
+    pendingPosY: WP_CUSTOM_DEFAULT_POS_Y,
+    pendingMetaText: "",
+    slotDataUrl: "",
+    slotHasSaved: false,
+    saving: false,
+    slotSeq: 0,
+  };
+
+  function clampPosY(v, fallback = WP_CUSTOM_DEFAULT_POS_Y) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return Math.max(0, Math.min(100, Math.round(fallback)));
+    return Math.max(0, Math.min(100, Math.round(n)));
+  }
+
+  function wpCacheGet(rev) {
+    if (!rev || !WP_CACHE.has(rev)) return "";
+    const val = WP_CACHE.get(rev);
+    WP_CACHE.delete(rev);
+    WP_CACHE.set(rev, val);
+    return val;
+  }
+
+  function wpCacheSet(rev, dataUrl) {
+    if (!rev || !dataUrl) return;
+    if (WP_CACHE.has(rev)) WP_CACHE.delete(rev);
+    WP_CACHE.set(rev, dataUrl);
+    while (WP_CACHE.size > WP_CACHE_MAX) {
+      const oldest = WP_CACHE.keys().next().value;
+      WP_CACHE.delete(oldest);
+    }
+  }
+
+  function activePersonaIdForApi() {
+    if (!MULTI_PERSONA) return "";
+    return String(SELECTED_PERSONA_ID || (CURRENT_PERSONA && CURRENT_PERSONA.id) || "").trim();
+  }
+
+  function activePersonaLabel() {
+    if (CURRENT_PERSONA && (CURRENT_PERSONA.name || CURRENT_PERSONA.id)) {
+      return String(CURRENT_PERSONA.name || CURRENT_PERSONA.id);
+    }
+    return activePersonaIdForApi() || "默认人格";
+  }
+
+  function applyWallpaperVisual(dataUrl, posY, isDefault) {
+    const root = document.documentElement;
+    const safeUrl = (typeof dataUrl === "string" && /^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(dataUrl))
+      ? dataUrl
+      : "";
+    if (safeUrl && !isDefault) {
+      const py = clampPosY(posY, WP_CUSTOM_DEFAULT_POS_Y);
+      root.style.setProperty("--bg-image", `url("${safeUrl}")`);
+      root.style.setProperty("--hero-pos-y", `${py}%`);
+      root.style.setProperty("--bg-pos-y", `${py}%`);
+    } else {
+      const py = clampPosY(posY, WP_DEFAULT_POS_Y);
+      root.style.setProperty("--bg-image", 'url("./bg.jpg")');
+      root.style.setProperty("--hero-pos-y", `${py}%`);
+      root.style.setProperty("--bg-pos-y", "72%");
+    }
+  }
+
+  async function requestWallpaperApi(body, fallbackQuery) {
+    if (!VIEW) VIEW = await waitForBridge();
+    if (!VIEW) throw new Error("当前环境不支持壁纸接口");
+    const isRead = !body || !body.action || body.action === "get";
+    if (typeof VIEW.apiPost === "function") {
+      try {
+        const res = await VIEW.apiPost(API_WALLPAPER, body || {});
+        if (!res || res.ok !== false) return res;
+        const errMsg = String(res.error || "");
+        if (!isRead || !/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+          return res;
+        }
+      } catch (e) {
+        const errMsg = String((e && e.message) || e || "");
+        if (!isRead || !/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+          throw e;
+        }
+      }
+    }
+    if (isRead && typeof VIEW.apiGet === "function") {
+      const qs = fallbackQuery ? `?${fallbackQuery}` : "";
+      return await VIEW.apiGet(`${API_WALLPAPER}${qs}`);
+    }
+    throw new Error("当前页面桥接对象不支持壁纸接口");
+  }
+
+  function unwrapWallpaperData(res) {
+    if (res && res.data && typeof res.data === "object") return res.data;
+    if (res && typeof res === "object" && ("scope" in res || "rev" in res || "data_url" in res || "has_global" in res || "has_persona" in res)) {
+      return res;
+    }
+    return {};
+  }
+
+  async function fetchWallpaperSlot(personaId, scope) {
+    const pid = String(personaId || "").trim();
+    const sc = String(scope || "auto").trim();
+    const params = [];
+    if (pid) params.push(`persona_id=${encodeURIComponent(pid)}`);
+    if (sc && sc !== "auto") params.push(`scope=${encodeURIComponent(sc)}`);
+    const res = await requestWallpaperApi(
+      { action: "get", persona_id: pid, scope: sc },
+      params.join("&"),
+    );
+    if (res && res.ok === false) {
+      throw new Error(res.error || "读取壁纸失败");
+    }
+    return unwrapWallpaperData(res);
+  }
+
+  async function syncWallpaperFromMeta(meta) {
+    if (!meta || typeof meta !== "object") return;
+    const seq = ++WP_SEQ;
+    WP_META = meta;
+    const rev = String(meta.rev || "").trim();
+    const posY = clampPosY(meta.pos_y, meta.scope === "default" ? WP_DEFAULT_POS_Y : WP_CUSTOM_DEFAULT_POS_Y);
+
+    if (!rev || meta.scope === "default") {
+      WP_COMMITTED = { dataUrl: "", posY: Number(meta.default_pos_y ?? WP_DEFAULT_POS_Y), isDefault: true, rev: "" };
+      if (!WP_EDITOR.open) applyWallpaperVisual("", WP_COMMITTED.posY, true);
+      return;
+    }
+
+    const cached = wpCacheGet(rev);
+    if (cached) {
+      WP_COMMITTED = { dataUrl: cached, posY, isDefault: false, rev };
+      if (!WP_EDITOR.open) applyWallpaperVisual(cached, posY, false);
+      return;
+    }
+
+    try {
+      const data = await fetchWallpaperSlot(activePersonaIdForApi(), "auto");
+      if (seq !== WP_SEQ) return;
+      const gotRev = String(data.rev || rev).trim();
+      const gotUrl = String(data.data_url || "");
+      const gotPos = clampPosY(data.pos_y, posY);
+      if (gotUrl && gotRev) {
+        wpCacheSet(gotRev, gotUrl);
+        WP_META = data;
+        WP_COMMITTED = { dataUrl: gotUrl, posY: gotPos, isDefault: false, rev: gotRev };
+        if (!WP_EDITOR.open) applyWallpaperVisual(gotUrl, gotPos, false);
+      } else {
+        WP_COMMITTED = { dataUrl: "", posY: Number(data.default_pos_y ?? WP_DEFAULT_POS_Y), isDefault: true, rev: "" };
+        if (!WP_EDITOR.open) applyWallpaperVisual("", WP_COMMITTED.posY, true);
+      }
+    } catch (_) {
+      // 拉取壁纸失败时安静回退默认图，避免残留上一个人格的旧壁纸且不阻塞主面板
+      if (seq !== WP_SEQ) return;
+      WP_COMMITTED = {
+        dataUrl: "",
+        posY: Number(meta.default_pos_y ?? WP_DEFAULT_POS_Y),
+        isDefault: true,
+        rev: "",
+      };
+      if (!WP_EDITOR.open) applyWallpaperVisual("", WP_COMMITTED.posY, true);
+    }
+  }
+
+  function isGifBytes(bytes) {
+    return bytes.length >= 6
+      && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46
+      && bytes[3] === 0x38 && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61;
+  }
+
+  function isAnimatedWebpBytes(bytes) {
+    if (bytes.length < 21) return false;
+    if (
+      bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46
+      || bytes[8] !== 0x57 || bytes[9] !== 0x45 || bytes[10] !== 0x42 || bytes[11] !== 0x50
+    ) {
+      return false;
+    }
+    // RFC 9649: VP8X 扩展头第 20 字节 bit 1 (0x02) 为 ANIM 标志位（不受 ICCP/EXIF 长度影响）
+    if (
+      bytes[12] === 0x56 && bytes[13] === 0x50 && bytes[14] === 0x38 && bytes[15] === 0x58
+      && (bytes[20] & 0x02) !== 0
+    ) {
+      return true;
+    }
+    // 兜底按 RIFF 块长度步进扫描 ANIM 块（最多 64 块）
+    let off = 12;
+    for (let n = 0; n < 64 && off + 8 <= bytes.length; n++) {
+      if (
+        bytes[off] === 0x41 && bytes[off + 1] === 0x4e
+        && bytes[off + 2] === 0x49 && bytes[off + 3] === 0x4d
+      ) {
+        return true;
+      }
+      const chunkSize = (
+        bytes[off + 4]
+        | (bytes[off + 5] << 8)
+        | (bytes[off + 6] << 16)
+        | (bytes[off + 7] << 24)
+      ) >>> 0;
+      const step = 8 + chunkSize + (chunkSize & 1);
+      if (step < 8 || off + step > bytes.length) break;
+      off += step;
+    }
+    return false;
+  }
+
+  function normalizeImageDataUrl(rawUrl, fallbackMime) {
+    const s = String(rawUrl || "").trim();
+    if (/^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(s)) {
+      return s;
+    }
+    const comma = s.indexOf(",");
+    if (comma < 0 || !fallbackMime) return s;
+    const b64 = s.slice(comma + 1).replace(/\s+/g, "");
+    return b64 ? `data:${fallbackMime};base64,${b64}` : s;
+  }
+
+  function estimateDataUrlBytes(dataUrl) {
+    const idx = dataUrl.indexOf(",");
+    if (idx < 0) return 0;
+    const b64 = dataUrl.slice(idx + 1);
+    const pad = b64.endsWith("==") ? 2 : (b64.endsWith("=") ? 1 : 0);
+    return Math.max(0, Math.floor((b64.length * 3) / 4) - pad);
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("读取本地图片失败"));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function loadImageFromFile(file) {
+    return new Promise((resolve, reject) => {
+      const objUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error("图片无法解码，请换一张 JPG / PNG / WebP / GIF"));
+      };
+      img.src = objUrl;
+    });
+  }
+
+  function fmtKB(bytes) {
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+
+  async function prepareWallpaperFile(file) {
+    if (!file) throw new Error("未选择文件");
+    const maxBytes = Number((WP_META && WP_META.max_bytes) || WP_MAX_BYTES);
+    const name = String(file.name || "");
+    const type = String(file.type || "").toLowerCase();
+    const extOk = /\.(?:jpe?g|png|webp|gif)$/i.test(name);
+    const mimeOk = /^image\/(?:jpeg|png|webp|gif)$/.test(type);
+    if (!mimeOk && !extOk) {
+      throw new Error("不支持的文件格式，请选择 JPG、PNG、WebP 或 GIF 图片");
+    }
+
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const isGif = isGifBytes(bytes);
+    const isAnimWebp = isAnimatedWebpBytes(bytes);
+
+    if (isGif || isAnimWebp) {
+      if (bytes.length > maxBytes) {
+        throw new Error(`动图体积超过 ${fmtKB(maxBytes)} 上限（当前 ${fmtKB(bytes.length)}），请先压缩后再试`);
+      }
+      const rawAnimUrl = await readFileAsDataUrl(file);
+      const dataUrl = normalizeImageDataUrl(rawAnimUrl, isGif ? "image/gif" : "image/webp");
+      return {
+        dataUrl,
+        summary: `${name || "动图"} · 保留动效 · ${fmtKB(bytes.length)}`,
+      };
+    }
+
+    const img = await loadImageFromFile(file);
+    const w = img.naturalWidth || img.width || 0;
+    const h = img.naturalHeight || img.height || 0;
+    if (!w || !h) throw new Error("图片尺寸异常，请重新选择");
+
+    // 本身分辨率和体积已足够小：保留原图画质，避免二次有损压缩
+    if (Math.max(w, h) <= WP_MAX_EDGE && bytes.length <= 350 * 1024) {
+      const rawUrl = await readFileAsDataUrl(file);
+      if (/^data:image\/(?:jpeg|png|webp);base64,/i.test(rawUrl)) {
+        return {
+          dataUrl: rawUrl,
+          summary: `${name || "图片"} · ${w}×${h} · ${fmtKB(bytes.length)}`,
+        };
+      }
+    }
+
+    const scale = Math.max(w, h) > WP_MAX_EDGE ? (WP_MAX_EDGE / Math.max(w, h)) : 1;
+    const tw = Math.max(1, Math.round(w * scale));
+    const th = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = tw;
+    canvas.height = th;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("浏览器画布不可用");
+    ctx.drawImage(img, 0, 0, tw, th);
+
+    let outUrl = "";
+    let fmtLabel = "WebP";
+    const qualities = [0.86, 0.76, 0.66];
+    for (const q of qualities) {
+      let cand = canvas.toDataURL("image/webp", q);
+      if (!cand.startsWith("data:image/webp")) {
+        cand = canvas.toDataURL("image/jpeg", Math.min(0.9, q + 0.02));
+        fmtLabel = "JPEG";
+      } else {
+        fmtLabel = "WebP";
+      }
+      outUrl = cand;
+      if (estimateDataUrlBytes(outUrl) <= maxBytes - 64 * 1024) break;
+    }
+    const finalSize = estimateDataUrlBytes(outUrl);
+    if (!outUrl || finalSize > maxBytes) {
+      throw new Error(`压缩后图片仍超过 ${fmtKB(maxBytes)} 上限，请换一张分辨率更低的图片`);
+    }
+    return {
+      dataUrl: outUrl,
+      summary: `${name || "图片"} · ${tw}×${th} · ${fmtKB(finalSize)} (${fmtLabel})`,
+    };
+  }
+
+  function updateWallpaperEditorUI() {
+    const scopeRow = $("wpScopeRow");
+    const btnPersona = $("wpScopePersona");
+    const btnGlobal = $("wpScopeGlobal");
+    const statusText = $("wpStatusText");
+    const dropTitle = $("wpDropTitle");
+    const dropMeta = $("wpDropMeta");
+    const posRow = $("wpPosRow");
+    const posRange = $("wpPosRange");
+    const posVal = $("wpPosVal");
+    const btnReset = $("wpReset");
+    const btnSave = $("wpSave");
+    const btnClose = $("wpClose");
+    const btnCancel = $("wpCancel");
+
+    const multiOn = !!MULTI_PERSONA;
+    if (scopeRow) scopeRow.hidden = !multiOn;
+    const pName = activePersonaLabel();
+    if (btnPersona) {
+      btnPersona.textContent = `当前人格：${pName}`;
+      btnPersona.classList.toggle("active", WP_EDITOR.scope === "persona");
+      btnPersona.disabled = WP_EDITOR.saving;
+    }
+    if (btnGlobal) {
+      btnGlobal.textContent = "全局默认";
+      btnGlobal.classList.toggle("active", WP_EDITOR.scope === "global");
+      btnGlobal.disabled = WP_EDITOR.saving;
+    }
+
+    const meta = WP_META || {};
+    if (statusText) {
+      if (multiOn && WP_EDITOR.scope === "persona") {
+        statusText.textContent = meta.has_persona
+          ? `「${pName}」已设置专属壁纸；修改仅影响这位人格。`
+          : (meta.has_global
+            ? `「${pName}」尚未设置专属壁纸，当前沿用全局壁纸；上传后将单独覆盖。`
+            : `「${pName}」尚未设置专属壁纸，当前显示内置默认图。`);
+      } else {
+        statusText.textContent = meta.has_global
+          ? (multiOn
+            ? "已设置全局默认壁纸（未单独设壁纸的人格都会沿用它）。"
+            : "当前正在使用全局自定义壁纸，可直接拖动构图或换新图。")
+          : "当前使用内置默认壁纸；上传图片后顶部横幅与整页柔焦底图会同步替换。";
+      }
+    }
+
+    if (dropTitle && dropMeta) {
+      if (WP_EDITOR.pendingDataUrl) {
+        dropTitle.textContent = "已选好新壁纸（点击或拖入可更换）";
+        dropMeta.textContent = WP_EDITOR.pendingMetaText || "拖动下方构图滑块后点击保存生效";
+      } else {
+        dropTitle.textContent = "点击选择图片，或把图片拖到这里";
+        dropMeta.textContent = "支持 JPG / PNG / WebP / GIF；静态图自动高清缩放，GIF 保留动效（≤ 4 MB）";
+      }
+    }
+
+    const canAdjust = !!(WP_EDITOR.pendingDataUrl || WP_EDITOR.slotHasSaved);
+    const py = clampPosY(WP_EDITOR.pendingPosY, WP_CUSTOM_DEFAULT_POS_Y);
+    if (posRange) {
+      posRange.value = String(py);
+      posRange.disabled = !canAdjust || WP_EDITOR.saving;
+    }
+    if (posVal) posVal.textContent = `${py}%`;
+    if (posRow) posRow.classList.toggle("disabled", !canAdjust);
+
+    if (btnReset) {
+      btnReset.textContent = (multiOn && WP_EDITOR.scope === "persona") ? "清除专属壁纸" : "恢复默认壁纸";
+      btnReset.disabled = !WP_EDITOR.slotHasSaved || WP_EDITOR.saving;
+    }
+    if (btnSave) {
+      btnSave.textContent = WP_EDITOR.saving ? "保存中…" : "保存壁纸";
+      btnSave.disabled = !canAdjust || WP_EDITOR.saving;
+    }
+    if (btnClose) btnClose.disabled = WP_EDITOR.saving;
+    if (btnCancel) btnCancel.disabled = WP_EDITOR.saving;
+  }
+
+  function applyEditorLivePreview() {
+    if (WP_EDITOR.pendingDataUrl) {
+      applyWallpaperVisual(WP_EDITOR.pendingDataUrl, WP_EDITOR.pendingPosY, false);
+    } else if (WP_EDITOR.slotHasSaved && WP_EDITOR.slotDataUrl) {
+      applyWallpaperVisual(WP_EDITOR.slotDataUrl, WP_EDITOR.pendingPosY, false);
+    } else {
+      applyWallpaperVisual(WP_COMMITTED.dataUrl, WP_COMMITTED.posY, WP_COMMITTED.isDefault);
+    }
+  }
+
+  async function loadEditorSlot(scope) {
+    const seq = ++WP_EDITOR.slotSeq;
+    WP_EDITOR.scope = scope;
+    WP_EDITOR.pendingDataUrl = "";
+    WP_EDITOR.pendingMetaText = "";
+    const meta = WP_META || {};
+    const hasSaved = scope === "persona" ? !!meta.has_persona : !!meta.has_global;
+    const savedRev = scope === "persona" ? String(meta.persona_rev || "") : String(meta.global_rev || "");
+    const savedPos = scope === "persona" ? meta.persona_pos_y : meta.global_pos_y;
+
+    WP_EDITOR.slotHasSaved = hasSaved;
+    WP_EDITOR.pendingPosY = hasSaved
+      ? clampPosY(savedPos, WP_CUSTOM_DEFAULT_POS_Y)
+      : WP_CUSTOM_DEFAULT_POS_Y;
+    WP_EDITOR.slotDataUrl = hasSaved ? wpCacheGet(savedRev) : "";
+
+    updateWallpaperEditorUI();
+    applyEditorLivePreview();
+
+    if (hasSaved && !WP_EDITOR.slotDataUrl) {
+      try {
+        const data = await fetchWallpaperSlot(activePersonaIdForApi(), scope);
+        if (seq !== WP_EDITOR.slotSeq || !WP_EDITOR.open) return;
+        const gotUrl = String(data.data_url || "");
+        const gotRev = scope === "persona" ? String(data.persona_rev || savedRev) : String(data.global_rev || savedRev);
+        if (gotUrl) {
+          if (gotRev) wpCacheSet(gotRev, gotUrl);
+          WP_EDITOR.slotDataUrl = gotUrl;
+          WP_EDITOR.slotHasSaved = true;
+          updateWallpaperEditorUI();
+          applyEditorLivePreview();
+        }
+      } catch (_) {
+        // 静默忽略读取失败
+      }
+    }
+  }
+
+  function openWallpaperEditor() {
+    const modal = $("wpModal");
+    const backdrop = $("wpBackdrop");
+    const btn = $("btnWallpaper");
+    if (!modal || !backdrop) return;
+    if (WP_EDITOR.open) {
+      closeWallpaperEditor(true);
+      return;
+    }
+    if (ID_EDITOR.saving) return;
+    if (ID_EDITOR.open) closeIdentityEditor(true);
+    WP_EDITOR.open = true;
+    modal.hidden = false;
+    backdrop.hidden = false;
+    if (btn) btn.setAttribute("aria-expanded", "true");
+    const initScope = MULTI_PERSONA ? "persona" : "global";
+    loadEditorSlot(initScope);
+  }
+
+  function closeWallpaperEditor(restoreCommitted, force = false) {
+    if (WP_EDITOR.saving && !force) return;
+    const modal = $("wpModal");
+    const backdrop = $("wpBackdrop");
+    const btn = $("btnWallpaper");
+    const fileInput = $("wpFileInput");
+    WP_EDITOR.open = false;
+    WP_EDITOR.slotSeq++;
+    WP_EDITOR.pendingDataUrl = "";
+    WP_EDITOR.pendingMetaText = "";
+    if (fileInput) fileInput.value = "";
+    if (modal) modal.hidden = true;
+    if (backdrop) backdrop.hidden = true;
+    if (btn) btn.setAttribute("aria-expanded", "false");
+    if (restoreCommitted) {
+      applyWallpaperVisual(WP_COMMITTED.dataUrl, WP_COMMITTED.posY, WP_COMMITTED.isDefault);
+    }
+  }
+
+  async function handleWallpaperFileSelect(file) {
+    if (!file || WP_EDITOR.saving || !WP_EDITOR.open) return;
+    const seqAtStart = WP_EDITOR.slotSeq;
+    const scopeAtStart = WP_EDITOR.scope;
+    try {
+      const prepared = await prepareWallpaperFile(file);
+      if (
+        !WP_EDITOR.open
+        || WP_EDITOR.saving
+        || WP_EDITOR.slotSeq !== seqAtStart
+        || WP_EDITOR.scope !== scopeAtStart
+      ) {
+        return;
+      }
+      WP_EDITOR.pendingDataUrl = prepared.dataUrl;
+      WP_EDITOR.pendingMetaText = prepared.summary;
+      if (!WP_EDITOR.slotHasSaved) {
+        WP_EDITOR.pendingPosY = WP_CUSTOM_DEFAULT_POS_Y;
+      }
+      updateWallpaperEditorUI();
+      applyEditorLivePreview();
+    } catch (e) {
+      if (WP_EDITOR.open && WP_EDITOR.slotSeq === seqAtStart) {
+        toast(String((e && e.message) || e || "图片处理失败"));
+      }
+    }
+  }
+
+  async function saveWallpaper() {
+    if (WP_EDITOR.saving) return;
+    if (!WP_EDITOR.pendingDataUrl && !WP_EDITOR.slotHasSaved) {
+      toast("请先选择一张图片");
+      return;
+    }
+    WP_EDITOR.saving = true;
+    updateWallpaperEditorUI();
+    const reqMulti = !!MULTI_PERSONA;
+    const scope = reqMulti ? WP_EDITOR.scope : "global";
+    const reqPid = activePersonaIdForApi();
+    const reqLabel = activePersonaLabel();
+    const reqLoadSeq = LOAD_SEQ;
+    const pendingImg = WP_EDITOR.pendingDataUrl;
+    try {
+      const body = {
+        action: "set",
+        scope,
+        persona_id: reqPid,
+        pos_y: clampPosY(WP_EDITOR.pendingPosY, WP_CUSTOM_DEFAULT_POS_Y),
+      };
+      if (pendingImg) {
+        body.image_data = pendingImg;
+      }
+      const res = await requestWallpaperApi(body);
+      if (res && res.ok === false) {
+        throw new Error(res.error || "保存壁纸失败");
+      }
+      const data = unwrapWallpaperData(res);
+      const slotRev = scope === "persona" ? String(data.persona_rev || "") : String(data.global_rev || "");
+      const savedOk = scope === "persona"
+        ? Boolean((data.has_persona && data.persona_rev) || (!reqMulti && data.has_global && data.global_rev))
+        : Boolean(data.has_global && data.global_rev);
+      if (!savedOk) {
+        throw new Error("服务端未收到壁纸数据（请确认插件已更新并重载后重试）");
+      }
+      if (pendingImg && slotRev) {
+        wpCacheSet(slotRev, pendingImg);
+      }
+      const effRev = String(data.rev || "").trim();
+      const effUrl = String(data.data_url || "") || wpCacheGet(effRev);
+      if (effRev && effUrl) {
+        wpCacheSet(effRev, effUrl);
+      }
+      const stillSameView = (
+        !!MULTI_PERSONA === reqMulti
+        && activePersonaIdForApi() === reqPid
+        && LOAD_SEQ === reqLoadSeq
+      );
+      if (stillSameView) {
+        ++WP_SEQ;
+        const effPos = clampPosY(data.pos_y, WP_CUSTOM_DEFAULT_POS_Y);
+        if (effRev && effUrl) {
+          WP_COMMITTED = { dataUrl: effUrl, posY: effPos, isDefault: false, rev: effRev };
+        } else {
+          WP_COMMITTED = { dataUrl: "", posY: Number(data.default_pos_y ?? WP_DEFAULT_POS_Y), isDefault: true, rev: "" };
+        }
+        WP_META = data;
+        closeWallpaperEditor(false, true);
+        applyWallpaperVisual(WP_COMMITTED.dataUrl, WP_COMMITTED.posY, WP_COMMITTED.isDefault);
+      } else if (WP_EDITOR.open) {
+        closeWallpaperEditor(true, true);
+      }
+      if (reqMulti && scope === "global" && data.has_persona) {
+        toast("已保存全局默认壁纸（当前人格有专属壁纸，优先显示专属壁纸）");
+      } else if (reqMulti && scope === "persona") {
+        toast(`已保存「${reqLabel}」专属壁纸`);
+      } else {
+        toast("已保存自定义壁纸");
+      }
+    } catch (e) {
+      toast(`保存失败：${(e && e.message) || e}`);
+    } finally {
+      WP_EDITOR.saving = false;
+      if (WP_EDITOR.open) updateWallpaperEditorUI();
+    }
+  }
+
+  async function resetWallpaper() {
+    if (WP_EDITOR.saving || !WP_EDITOR.slotHasSaved) return;
+    WP_EDITOR.saving = true;
+    updateWallpaperEditorUI();
+    const reqMulti = !!MULTI_PERSONA;
+    const scope = reqMulti ? WP_EDITOR.scope : "global";
+    const reqPid = activePersonaIdForApi();
+    const reqLabel = activePersonaLabel();
+    const reqLoadSeq = LOAD_SEQ;
+    try {
+      const res = await requestWallpaperApi({ action: "reset", scope, persona_id: reqPid });
+      if (res && res.ok === false) {
+        throw new Error(res.error || "恢复默认壁纸失败");
+      }
+      const data = unwrapWallpaperData(res);
+      const effRev = String(data.rev || "").trim();
+      const effUrl = String(data.data_url || "") || wpCacheGet(effRev);
+      if (effRev && effUrl && data.scope !== "default") {
+        wpCacheSet(effRev, effUrl);
+      }
+      const stillSameView = (
+        !!MULTI_PERSONA === reqMulti
+        && activePersonaIdForApi() === reqPid
+        && LOAD_SEQ === reqLoadSeq
+      );
+      if (stillSameView) {
+        ++WP_SEQ;
+        WP_META = data;
+        if (effRev && effUrl && data.scope !== "default") {
+          WP_COMMITTED = { dataUrl: effUrl, posY: clampPosY(data.pos_y, WP_CUSTOM_DEFAULT_POS_Y), isDefault: false, rev: effRev };
+        } else {
+          WP_COMMITTED = { dataUrl: "", posY: Number(data.default_pos_y ?? WP_DEFAULT_POS_Y), isDefault: true, rev: "" };
+        }
+        closeWallpaperEditor(false, true);
+        applyWallpaperVisual(WP_COMMITTED.dataUrl, WP_COMMITTED.posY, WP_COMMITTED.isDefault);
+      } else if (WP_EDITOR.open) {
+        closeWallpaperEditor(true, true);
+      }
+      if (reqMulti && scope === "persona") {
+        toast(data.has_global ? `已清除「${reqLabel}」专属壁纸，回退为全局壁纸` : `已清除「${reqLabel}」专属壁纸，恢复默认图`);
+      } else if (reqMulti && scope === "global" && data.has_persona) {
+        toast("已清除全局默认壁纸（当前人格仍使用专属壁纸）");
+      } else {
+        toast("已恢复内置默认壁纸");
+      }
+    } catch (e) {
+      toast(`操作失败：${(e && e.message) || e}`);
+    } finally {
+      WP_EDITOR.saving = false;
+      if (WP_EDITOR.open) updateWallpaperEditorUI();
+    }
+  }
+
+  /* ---------------- 性别设定弹窗（按人格 / 单心） ---------------- */
+
+  const ID_EDITOR = {
+    open: false,
+    saving: false,
+    fishGender: "female",
+    ownerGender: "male",
+    origFishGender: "female",
+    origOwnerGender: "male",
+    targetMulti: false,
+    targetPid: "",
+    targetLabel: "",
+  };
+
+  const GENDER_SRC_CN = {
+    persona_config: "按人格设置",
+    wildcard: "通用兜底",
+    global: "全局默认",
+    override: "按人格设置",
+  };
+
+  function unwrapIdentityData(res) {
+    if (res && res.data && typeof res.data === "object") return res.data;
+    if (res && typeof res === "object" && "identity" in res) return res;
+    return {};
+  }
+
+  async function requestIdentityApi(body) {
+    if (!VIEW) VIEW = await waitForBridge();
+    if (!VIEW) throw new Error("当前环境不支持性别设定接口");
+    const isRead = !body || !body.action || body.action === "get";
+    if (typeof VIEW.apiPost === "function") {
+      try {
+        const res = await VIEW.apiPost(API_IDENTITY, body || {});
+        if (!res || res.ok !== false) return res;
+        const errMsg = String(res.error || "");
+        if (!isRead || !/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+          return res;
+        }
+      } catch (e) {
+        const errMsg = String((e && e.message) || e || "");
+        if (!isRead || !/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+          throw e;
+        }
+      }
+    }
+    if (isRead && typeof VIEW.apiGet === "function") {
+      const pid = body && body.persona_id ? `?persona_id=${encodeURIComponent(body.persona_id)}` : "";
+      return await VIEW.apiGet(`${API_IDENTITY}${pid}`);
+    }
+    throw new Error("当前页面桥接对象不支持性别设定接口");
+  }
+
+  function updateIdentityEditorUI() {
+    const titleEl = $("idTitle");
+    const subEl = $("idSub");
+    const fishSrcEl = $("idFishSrc");
+    const ownerSrcEl = $("idOwnerSrc");
+    const resetEl = $("idReset");
+    const saveEl = $("idSave");
+    const cancelEl = $("idCancel");
+    const closeEl = $("idClose");
+    const isMulti = ID_EDITOR.open ? ID_EDITOR.targetMulti : !!MULTI_PERSONA;
+    const pLabel = (ID_EDITOR.open && ID_EDITOR.targetLabel) ? ID_EDITOR.targetLabel : activePersonaLabel();
+    if (titleEl) {
+      titleEl.textContent = isMulti ? `性别设定 · ${pLabel}` : "性别设定";
+    }
+    if (subEl) {
+      subEl.textContent = isMulti
+        ? `仅作用于当前查看的人格「${pLabel}」，保存后同步至配置页「按人格分别设置性别」（优先于上方默认性别）。`
+        : "单心模式：修改后同步至配置页「鱼的默认性别 / 鱼主的默认性别」，随时可点「恢复默认」还原为女/男。";
+    }
+    if (fishSrcEl) {
+      const src = IDENTITY.fish_gender_source || "global";
+      fishSrcEl.textContent = !isMulti
+        ? (src === "global" ? "配置页" : "配置页兜底")
+        : (GENDER_SRC_CN[src] || "全局默认");
+      fishSrcEl.dataset.src = (!isMulti && src === "persona_config") ? "wildcard" : src;
+    }
+    if (ownerSrcEl) {
+      const src = IDENTITY.owner_gender_source || "global";
+      ownerSrcEl.textContent = !isMulti
+        ? (src === "global" ? "配置页" : "配置页兜底")
+        : (GENDER_SRC_CN[src] || "全局默认");
+      ownerSrcEl.dataset.src = (!isMulti && src === "persona_config") ? "wildcard" : src;
+    }
+    document.querySelectorAll("#idModal .id-opt-btn").forEach((btn) => {
+      const role = btn.dataset.role;
+      const val = btn.dataset.val;
+      const cur = role === "fish" ? ID_EDITOR.fishGender : ID_EDITOR.ownerGender;
+      const on = val === cur;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-checked", on ? "true" : "false");
+      btn.disabled = ID_EDITOR.saving;
+    });
+    if (resetEl) {
+      resetEl.disabled = ID_EDITOR.saving || !IDENTITY.has_gender_override;
+    }
+    if (saveEl) {
+      saveEl.disabled = ID_EDITOR.saving;
+      saveEl.textContent = ID_EDITOR.saving ? "保存中…" : "保存设定";
+    }
+    if (cancelEl) cancelEl.disabled = ID_EDITOR.saving;
+    if (closeEl) closeEl.disabled = ID_EDITOR.saving;
+  }
+
+  function openIdentityEditor() {
+    if (ID_EDITOR.saving || WP_EDITOR.saving) return;
+    const pickerWrap = $("personaSelectWrap");
+    if (pickerWrap && pickerWrap.getAttribute("aria-busy") === "true") return;
+    if (WP_EDITOR.open) closeWallpaperEditor(true);
+    ID_EDITOR.open = true;
+    ID_EDITOR.fishGender = IDENTITY.fish_gender || "female";
+    ID_EDITOR.ownerGender = IDENTITY.owner_gender || "male";
+    ID_EDITOR.origFishGender = ID_EDITOR.fishGender;
+    ID_EDITOR.origOwnerGender = ID_EDITOR.ownerGender;
+    ID_EDITOR.targetMulti = !!MULTI_PERSONA;
+    ID_EDITOR.targetPid = activePersonaIdForApi();
+    ID_EDITOR.targetLabel = activePersonaLabel();
+    updateIdentityEditorUI();
+    const bd = $("idBackdrop");
+    const md = $("idModal");
+    if (bd) bd.hidden = false;
+    if (md) md.hidden = false;
+  }
+
+  function closeIdentityEditor(force = false) {
+    if (ID_EDITOR.saving && !force) return;
+    ID_EDITOR.open = false;
+    const bd = $("idBackdrop");
+    const md = $("idModal");
+    if (bd) bd.hidden = true;
+    if (md) md.hidden = true;
+  }
+
+  async function saveIdentity() {
+    if (ID_EDITOR.saving) return;
+    const fishChanged = ID_EDITOR.fishGender !== ID_EDITOR.origFishGender;
+    const ownerChanged = ID_EDITOR.ownerGender !== ID_EDITOR.origOwnerGender;
+    if (!fishChanged && !ownerChanged) {
+      closeIdentityEditor(true);
+      return;
+    }
+    ID_EDITOR.saving = true;
+    updateIdentityEditorUI();
+    const reqMulti = ID_EDITOR.targetMulti;
+    const reqPid = ID_EDITOR.targetPid;
+    const reqLabel = ID_EDITOR.targetLabel || activePersonaLabel();
+    try {
+      const body = { action: "set", persona_id: reqPid };
+      if (fishChanged) body.fish_gender = ID_EDITOR.fishGender;
+      if (ownerChanged) body.owner_gender = ID_EDITOR.ownerGender;
+      const res = await requestIdentityApi(body);
+      if (res && res.ok === false) {
+        throw new Error(res.error || "保存性别设定失败");
+      }
+      const data = unwrapIdentityData(res);
+      if (!data.identity || typeof data.identity !== "object") {
+        throw new Error("服务端未返回性别设定结果（请确认插件已更新并重载后重试）");
+      }
+      const stillSameView = (
+        !!MULTI_PERSONA === reqMulti
+        && activePersonaIdForApi() === reqPid
+      );
+      if (stillSameView) {
+        applyIdentity(data.identity);
+        closeIdentityEditor(true);
+        await load();
+      } else if (ID_EDITOR.open) {
+        closeIdentityEditor(true);
+      }
+      const savedMulti = typeof data.multi_persona === "boolean" ? data.multi_persona : reqMulti;
+      if (savedMulti) {
+        if (data.identity.has_gender_override) {
+          toast(`已保存「${reqLabel}」并同步至配置页「按人格分别设置性别」`);
+        } else if (data.config_saved !== false) {
+          toast(`「${reqLabel}」已与默认性别一致，已从「按人格分别设置性别」清除冗余条目`);
+        } else {
+          toast(`「${reqLabel}」当前已与默认性别一致，无需写入「按人格分别设置性别」`);
+        }
+      } else {
+        toast("已保存并同步至配置页「鱼的默认性别 / 鱼主的默认性别」");
+      }
+    } catch (e) {
+      toast(`保存失败：${(e && e.message) || e}`);
+    } finally {
+      ID_EDITOR.saving = false;
+      if (ID_EDITOR.open) updateIdentityEditorUI();
+    }
+  }
+
+  async function resetIdentity() {
+    if (ID_EDITOR.saving || !IDENTITY.has_gender_override) return;
+    ID_EDITOR.saving = true;
+    updateIdentityEditorUI();
+    const reqMulti = ID_EDITOR.targetMulti;
+    const reqPid = ID_EDITOR.targetPid;
+    const reqLabel = ID_EDITOR.targetLabel || activePersonaLabel();
+    try {
+      const res = await requestIdentityApi({
+        action: "reset",
+        persona_id: reqPid,
+        field: "both",
+      });
+      if (res && res.ok === false) {
+        throw new Error(res.error || "恢复默认性别失败");
+      }
+      const data = unwrapIdentityData(res);
+      if (!data.identity || typeof data.identity !== "object") {
+        throw new Error("服务端未返回性别设定结果（请确认插件已更新并重载后重试）");
+      }
+      const stillSameView = (
+        !!MULTI_PERSONA === reqMulti
+        && activePersonaIdForApi() === reqPid
+      );
+      if (stillSameView) {
+        applyIdentity(data.identity);
+        closeIdentityEditor(true);
+        await load();
+      } else if (ID_EDITOR.open) {
+        closeIdentityEditor(true);
+      }
+      const savedMulti = typeof data.multi_persona === "boolean" ? data.multi_persona : reqMulti;
+      toast(
+        savedMulti
+          ? `已恢复「${reqLabel}」为默认性别（已同步清理「按人格分别设置性别」）`
+          : "已恢复默认性别配置（女 / 男）",
+      );
+    } catch (e) {
+      toast(`操作失败：${(e && e.message) || e}`);
+    } finally {
+      ID_EDITOR.saving = false;
+      if (ID_EDITOR.open) updateIdentityEditorUI();
+    }
+  }
+
+  /* ---------------- 事件绑定 ---------------- */
+
+  $("btnRefresh").addEventListener("click", () => load());
+  $("btnRetry").addEventListener("click", () => load());
+  $("btnTick").addEventListener("click", tick);
+  const personaSelectEl = $("personaSelect");
+  if (personaSelectEl) {
+    personaSelectEl.addEventListener("change", () => {
+      if (WP_EDITOR.saving || ID_EDITOR.saving) {
+        personaSelectEl.value = activePersonaIdForApi();
+        toast(WP_EDITOR.saving ? "壁纸保存中，请稍候再切换人格" : "性别设定保存中，请稍候再切换人格");
+        return;
+      }
+      if (WP_EDITOR.open) closeWallpaperEditor(true);
+      if (ID_EDITOR.open) closeIdentityEditor(true);
+      SELECTED_PERSONA_ID = String(personaSelectEl.value || "").trim();
+      writeSavedPersonaId(SELECTED_PERSONA_ID);
+      load({ switching: true });
+    });
+  }
+
+  const idCloseEl = $("idClose");
+  if (idCloseEl) idCloseEl.addEventListener("click", () => closeIdentityEditor(false));
+  const idCancelEl = $("idCancel");
+  if (idCancelEl) idCancelEl.addEventListener("click", () => closeIdentityEditor(false));
+  const idBackdropEl = $("idBackdrop");
+  if (idBackdropEl) idBackdropEl.addEventListener("click", () => closeIdentityEditor(false));
+  const idSaveEl = $("idSave");
+  if (idSaveEl) idSaveEl.addEventListener("click", saveIdentity);
+  const idResetEl = $("idReset");
+  if (idResetEl) idResetEl.addEventListener("click", resetIdentity);
+  document.querySelectorAll("#idModal .id-opt-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (ID_EDITOR.saving) return;
+      if (btn.dataset.role === "fish") {
+        ID_EDITOR.fishGender = String(btn.dataset.val || "female");
+      } else if (btn.dataset.role === "owner") {
+        ID_EDITOR.ownerGender = String(btn.dataset.val || "male");
+      }
+      updateIdentityEditorUI();
+    });
+  });
+
+  const btnWallpaperEl = $("btnWallpaper");
+  if (btnWallpaperEl) btnWallpaperEl.addEventListener("click", openWallpaperEditor);
+  const wpCloseEl = $("wpClose");
+  if (wpCloseEl) wpCloseEl.addEventListener("click", () => closeWallpaperEditor(true));
+  const wpCancelEl = $("wpCancel");
+  if (wpCancelEl) wpCancelEl.addEventListener("click", () => closeWallpaperEditor(true));
+  const wpBackdropEl = $("wpBackdrop");
+  if (wpBackdropEl) wpBackdropEl.addEventListener("click", () => closeWallpaperEditor(true));
+  const wpScopePersonaEl = $("wpScopePersona");
+  if (wpScopePersonaEl) {
+    wpScopePersonaEl.addEventListener("click", () => {
+      if (!WP_EDITOR.saving && WP_EDITOR.scope !== "persona") loadEditorSlot("persona");
+    });
+  }
+  const wpScopeGlobalEl = $("wpScopeGlobal");
+  if (wpScopeGlobalEl) {
+    wpScopeGlobalEl.addEventListener("click", () => {
+      if (!WP_EDITOR.saving && WP_EDITOR.scope !== "global") loadEditorSlot("global");
+    });
+  }
+  const wpDropEl = $("wpDropzone");
+  const wpFileEl = $("wpFileInput");
+  if (wpDropEl && wpFileEl) {
+    wpDropEl.addEventListener("click", (e) => {
+      if (WP_EDITOR.saving || e.target === wpFileEl) return;
+      wpFileEl.click();
+    });
+    wpDropEl.addEventListener("keydown", (e) => {
+      if (WP_EDITOR.saving) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        wpFileEl.click();
+      }
+    });
+    wpFileEl.addEventListener("change", () => {
+      const f = wpFileEl.files && wpFileEl.files[0];
+      if (f) handleWallpaperFileSelect(f);
+      wpFileEl.value = "";
+    });
+    wpDropEl.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      if (!WP_EDITOR.saving) wpDropEl.classList.add("dragover");
+    });
+    wpDropEl.addEventListener("dragleave", () => wpDropEl.classList.remove("dragover"));
+    wpDropEl.addEventListener("drop", (e) => {
+      e.preventDefault();
+      wpDropEl.classList.remove("dragover");
+      if (WP_EDITOR.saving) return;
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) handleWallpaperFileSelect(f);
+    });
+  }
+  const wpPosRangeEl = $("wpPosRange");
+  if (wpPosRangeEl) {
+    wpPosRangeEl.addEventListener("input", () => {
+      WP_EDITOR.pendingPosY = clampPosY(wpPosRangeEl.value, WP_CUSTOM_DEFAULT_POS_Y);
+      const pv = $("wpPosVal");
+      if (pv) pv.textContent = `${WP_EDITOR.pendingPosY}%`;
+      applyEditorLivePreview();
+    });
+  }
+  const wpSaveEl = $("wpSave");
+  if (wpSaveEl) wpSaveEl.addEventListener("click", saveWallpaper);
+  const wpResetEl = $("wpReset");
+  if (wpResetEl) wpResetEl.addEventListener("click", resetWallpaper);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (WP_EDITOR.open) closeWallpaperEditor(true);
+      if (ID_EDITOR.open) closeIdentityEditor(false);
+    }
+  });
+
+  let themed = false;
+  function syncTheme(view) {
+    if (themed || !view || typeof view.onContext !== "function") return;
+    themed = true;
+    view.onContext((ctx) => {
+      if (ctx && typeof ctx.isDark === "boolean") {
+        document.documentElement.setAttribute("data-theme", ctx.isDark ? "dark" : "light");
+        if (FX) FX.onThemeChange();
+        if (LAST_RENDER_DATA) {
+          const drives = {
+            ...LAST_RENDER_DATA.drives,
+            _cn: LAST_RENDER_DATA.drives_cn || {},
+            _max: LAST_RENDER_DATA.display_max || {},
+          };
+          guard("主题同步", () => {
+            drawRadar(drives, LAST_RENDER_DATA, false);
+            renderRadarLegend(LAST_RENDER_DATA);
+            renderVitals(LAST_RENDER_DATA, { samePersona: false, prevValues: {}, deltas: {} });
+          });
+        }
+      }
+    });
+  }
+
+  // 独立打开时的兜底主题（在面板里会被 onContext 覆盖）
+  if (!document.documentElement.getAttribute("data-theme")) {
+    document.documentElement.setAttribute(
+      "data-theme",
+      window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark",
+    );
+  }
+
+  if (FX) {
+    FX.init();
+    if (FX.radar) {
+      FX.radar.onHoverChange((dimKey) => syncLegendHover(dimKey));
+    }
+    FX.onLevelChange((lvl, label) => {
+      const hint = lvl === "full"
+        ? "已开启全部粒子、颤动与活体动效"
+        : (lvl === "soft"
+          ? "已切至轻柔（去粒子与颤动，保留变色与平滑过渡）"
+          : "已切至静态（仅保留语义配色，零动画）");
+      toast(`动效·${label}：${hint}`);
+    });
+  }
+
+  function canAutoRefresh() {
+    return !document.hidden && !$("grid").hidden && !WP_EDITOR.saving && !WP_EDITOR.open && !ID_EDITOR.saving && !ID_EDITOR.open;
+  }
+
+  function stopAutoRefresh() {
+    if (AUTO_REFRESH_TIMER) {
+      clearInterval(AUTO_REFRESH_TIMER);
+      AUTO_REFRESH_TIMER = 0;
+    }
+  }
+
+  function startAutoRefresh() {
+    stopAutoRefresh();
+    if (document.hidden) return;
+    AUTO_REFRESH_TIMER = setInterval(() => {
+      if (canAutoRefresh()) load();
+    }, AUTO_REFRESH_MS);
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopAutoRefresh();
+    } else {
+      if (canAutoRefresh() && Date.now() - LAST_LOAD_TS >= 4000) {
+        load();
+      }
+      startAutoRefresh();
+    }
+  });
+
+  bindTabs();
+  switchView("now");
+  load();
+  startAutoRefresh();
+})();
