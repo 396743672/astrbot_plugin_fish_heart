@@ -14,6 +14,7 @@
   const API_WALLPAPER = "wallpaper";
   const API_IDENTITY = "identity";
   const API_DREAM_CONFIG = "dream-config";
+  const API_LIFE_PROFILE = "life-profile";
   const DREAM_EXTRA_TAGS_DEFAULT = "下雨的窗台,深夜便利店,旧书店,海边的风";
   // 自定义意象预设：点选即加入列表，和手新增走同一套增删逻辑
   const DREAM_EXTRA_PRESETS = [
@@ -1996,7 +1997,7 @@
     }
     const settings = $("view-settings");
     if (settings) settings.hidden = view !== "settings";
-    if (view === "settings") loadDreamConfig();
+    if (view === "settings") { loadDreamConfig(); loadLifeProfile(); }
   }
 
   // ---------- 设置页：做梦偏好配置 ----------
@@ -2135,12 +2136,145 @@
     }
   }
 
+  // ---------- 设置页：人生档案 ----------
+  const LIFE_PRESETS = [
+    "上小学:6", "上中学:12", "上高中:15", "上大学:18",
+    "开始工作:22", "订婚:26", "结婚:28", "生娃:30",
+  ];
+  let LIFE_EVENTS = [];
+  const LIFE_EVENT_MAX = 20;
+
+  function renderLifePresets() {
+    const box = $("lifePresets");
+    if (!box) return;
+    box.querySelectorAll(".extra-preset-btn").forEach(function (el) { el.remove(); });
+    LIFE_PRESETS.forEach(function (text) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "extra-preset-btn";
+      b.textContent = text;
+      b.dataset.event = text;
+      b.addEventListener("click", function () { addLifeEvent(text); });
+      box.appendChild(b);
+    });
+  }
+
+  function renderLifeEvents() {
+    const list = $("lifeEventList");
+    if (!list) return;
+    list.replaceChildren();
+    if (!LIFE_EVENTS.length) {
+      const hint = document.createElement("span");
+      hint.className = "extra-empty";
+      hint.textContent = "暂无节点，按默认年龄线成长；点选上方或手动新增";
+      list.appendChild(hint);
+      return;
+    }
+    LIFE_EVENTS.forEach(function (text, idx) {
+      const chip = document.createElement("span");
+      chip.className = "extra-chip life-event-tag";
+      const label = document.createElement("span");
+      label.textContent = text;
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "extra-chip-del";
+      del.setAttribute("aria-label", "删除 " + text);
+      del.textContent = "×";
+      del.addEventListener("click", function () {
+        LIFE_EVENTS.splice(idx, 1);
+        renderLifeEvents();
+      });
+      chip.appendChild(label);
+      chip.appendChild(del);
+      list.appendChild(chip);
+    });
+  }
+
+  function addLifeEvent(raw) {
+    const text = String(raw || "").trim().slice(0, 60);
+    if (!text || text.indexOf(":") === -1) { toast("格式：节点:年龄 或 节点:YYYY-MM-DD"); return; }
+    if (LIFE_EVENTS.includes(text)) { toast("这个节点已经有了"); return; }
+    if (LIFE_EVENTS.length >= LIFE_EVENT_MAX) { toast("最多 " + LIFE_EVENT_MAX + " 个节点"); return; }
+    LIFE_EVENTS.push(text);
+    renderLifeEvents();
+    const input = $("lifeEventInput");
+    if (input) input.value = "";
+  }
+
+  function renderLifeSnapshot(snap) {
+    const box = $("lifeSnapshot");
+    if (!box) return;
+    if (snap && snap.valid) {
+      box.textContent = "当前：" + (snap.age == null ? "" : snap.age + " 岁 · ") +
+        (snap.stage_label || snap.stage || "") +
+        "；日程身份 " + (snap.identity === "worker" ? "上班族" : snap.identity === "student" ? "学生" : "自由");
+    } else {
+      box.textContent = "档案未生效：请启用并填写完整出生日期（YYYY-MM-DD）。";
+    }
+  }
+
+  async function loadLifeProfile() {
+    try {
+      if (!VIEW) VIEW = await waitForBridge();
+      if (!VIEW || typeof VIEW.apiGet !== "function") return;
+      const res = await VIEW.apiGet(API_LIFE_PROFILE);
+      const data = (res && res.data) || {};
+      const enabled = $("lifeEnabled");
+      if (enabled) enabled.checked = !!data.enabled;
+      const birth = $("lifeBirthDate");
+      if (birth) birth.value = String(data.birth_date || "");
+      LIFE_EVENTS = (data.events || []).map(function (e) {
+        if (typeof e === "string") return e;
+        return (e.label || e.kind || "") + ":" + (e.age != null ? e.age : (e.date || ""));
+      });
+      renderLifePresets();
+      renderLifeEvents();
+      renderLifeSnapshot(data.snapshot);
+    } catch (e) {
+      // 读不到档案时保持表单可用，不影响做梦偏好配置
+    }
+  }
+
+  async function saveLifeProfile() {
+    const status = $("lifeStatus");
+    const btn = $("lifeSave");
+    if (btn) btn.disabled = true;
+    try {
+      if (!VIEW) VIEW = await waitForBridge();
+      if (!VIEW || typeof VIEW.apiPost !== "function") throw new Error("当前环境不支持保存配置");
+      const res = await VIEW.apiPost(API_LIFE_PROFILE, {
+        action: "set",
+        enabled: !!($("lifeEnabled") && $("lifeEnabled").checked),
+        birth_date: ($("lifeBirthDate") || {}).value || "",
+        events: LIFE_EVENTS.slice(),
+      });
+      if (res && res.ok === false) throw new Error(res.error || "保存失败");
+      renderLifeSnapshot((res.data || {}).snapshot);
+      if (status) status.textContent = "已保存";
+      toast("人生档案已保存");
+    } catch (e) {
+      if (status) status.textContent = "保存失败：" + (e && e.message ? e.message : e);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   function bindTabs() {
     document.querySelectorAll(".view-tab").forEach(function (b) {
       b.addEventListener("click", () => switchView(b.dataset.view));
     });
     const save = $("dreamSave");
     if (save) save.addEventListener("click", saveDreamConfig);
+    const lifeSave = $("lifeSave");
+    if (lifeSave) lifeSave.addEventListener("click", saveLifeProfile);
+    const lifeAdd = $("lifeEventAdd");
+    if (lifeAdd) lifeAdd.addEventListener("click", function () {
+      addLifeEvent(($("lifeEventInput") || {}).value);
+    });
+    const lifeInput = $("lifeEventInput");
+    if (lifeInput) lifeInput.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" || e.keyCode === 13) { e.preventDefault(); addLifeEvent(lifeInput.value); }
+    });
     const add = $("dreamExtraAdd");
     if (add) add.addEventListener("click", () => addExtraTag(($("dreamExtraInput") || {}).value));
     const input = $("dreamExtraInput");
