@@ -2610,6 +2610,8 @@ html[data-fx="off"] *::after {
   border-radius:10px; padding:9px 18px; white-space:nowrap;
 }
 .extra-add-btn:hover { filter:brightness(1.1); }
+.settings-hint { font-size:12px; color:var(--muted); line-height:1.6; margin-top:10px; }
+.life-event-tag { max-width:100%; }
 .source-list { display:grid; grid-template-columns:1fr 1fr; gap:6px 18px; }
 .source-row {
   display:flex; align-items:center; justify-content:space-between; gap:12px;
