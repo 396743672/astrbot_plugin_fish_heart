@@ -219,8 +219,15 @@
       <div class="dream-tags" id="dreamStyleTags"></div>
     </div>
     <div class="settings-field">
-      <div class="settings-label">自定义意象 <span>用逗号分隔，最多 6 个；留空则使用默认意象</span></div>
-      <input type="text" id="dreamExtraTags" class="settings-input" placeholder="下雨的窗台,深夜便利店,旧书店,海边的风" maxlength="180" value="下雨的窗台,深夜便利店,旧书店,海边的风" />
+      <div class="settings-label">自定义意象 <span>点选预设或手动新增，最多 6 个；全部删除则使用默认意象</span></div>
+      <div class="extra-presets" id="dreamExtraPresets">
+        <span class="extra-presets-label">常用风格</span>
+      </div>
+      <div class="extra-tag-list" id="dreamExtraList"></div>
+      <div class="extra-tag-add">
+        <input type="text" id="dreamExtraInput" class="settings-input" placeholder="输入一个意象，如：下雪的老街" maxlength="30" />
+        <button type="button" class="extra-add-btn" id="dreamExtraAdd">新增</button>
+      </div>
     </div>
     <div class="settings-field">
       <div class="settings-label">素材来源 <span>控制哪些真实素材可以进入梦境，全部开启即与原来一致</span></div>
