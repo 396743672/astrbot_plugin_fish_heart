@@ -508,7 +508,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.9.7"
+VERSION = "0.9.8"
 
 # 做梦偏好配置：设置页允许选的风格标签白名单（与 _conf_schema.json 的 options 一致）
 DREAM_STYLE_OPTIONS: tuple[str, ...] = (
@@ -28786,6 +28786,26 @@ class EmotionCore(Star):
         except Exception as e:
             logger.warning("[鱼的心] 人生档案读写失败: %s", _fmt_exc(e))
             return {"ok": False, "error": _fmt_exc(e), "data": {}}
+
+    def fish_heart_schedule(self) -> dict:
+        """对外只读协议：供 selfie 日程对齐作息窗口（起床/入睡时间）。
+
+        纯读配置，不改状态、不掷随机。作息关闭返回 enabled=False，
+        selfie 据此回落默认日程骨架。
+        """
+        try:
+            enabled = bool(self._cfg("sleep.enabled", True))
+            return {
+                "valid": True,
+                "enabled": enabled,
+                "bedtime": str(self._cfg("sleep.bedtime", "23:30") or "")[:5],
+                "wake": str(self._cfg("sleep.wake", "07:30") or "")[:5],
+                "source": "fish_heart",
+            }
+        except Exception as exc:
+            logger.debug("[鱼的心] 作息只读协议读取失败: %s", _fmt_exc(exc))
+            return {"valid": False, "enabled": False, "bedtime": "", "wake": "",
+                    "source": "error"}
 
     def fish_heart_mood_snapshot(self) -> dict:
         """对外只读协议：selfie 等插件取此刻心情，不得写状态或本地重建心情。"""
