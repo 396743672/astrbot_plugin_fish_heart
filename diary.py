@@ -281,6 +281,34 @@ def list_entries(state: dict[str, Any], *, limit: int = 20) -> list[dict[str, An
     return rows[:max(1, int(limit))] if limit and limit > 0 else rows
 
 
+DEFAULT_WRITE_TIME = "22:30"
+
+
+def clean_write_time(value: Any) -> str:
+    """只接受 HH:MM；非法值回落默认时间，避免配置写坏后不再写日记。"""
+    text = str(value or "").strip()
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", text):
+        return DEFAULT_WRITE_TIME
+    return text
+
+
+def scheduled_now(now_dt: Any, write_time: str = DEFAULT_WRITE_TIME,
+                  enabled: bool = True) -> bool:
+    """是否到了今天的自动撰写时刻；关闭时永不自动写。"""
+    if not enabled or now_dt is None:
+        return False
+    hh, mm = (int(part) for part in clean_write_time(write_time).split(":"))
+    return (getattr(now_dt, "hour", 0) * 60 + getattr(now_dt, "minute", 0)) >= hh * 60 + mm
+
+
+def filter_dream(materials: dict[str, Any], include_dream: bool = True) -> dict[str, Any]:
+    """梦记开关只影响是否把前一晚的梦写进日记，不删真实记忆。"""
+    out = dict(materials) if isinstance(materials, dict) else {}
+    if not include_dream:
+        out["dream_text"] = ""
+    return out
+
+
 def should_compose(state: dict[str, Any], day: str) -> bool:
     """这天还没写过就写；已有则不重复。"""
     st = state if isinstance(state, dict) else default_diary()
