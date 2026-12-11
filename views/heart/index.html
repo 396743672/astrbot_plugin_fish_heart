@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>鱼的心</title>
-<link rel="stylesheet" href="./style.css" />
+<link rel="stylesheet" href="./style.css?v=0.9.6" />
 </head>
 <body>
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -83,7 +83,7 @@
   </section>
 
   <section class="card card-radar" data-view="now">
-    <div class="card-head"><h2>九维驱动</h2><span class="hint">越靠外越强</span></div>
+    <div class="card-head"><h2>九维驱动</h2><span class="hint" id="radarHint">越靠外越强</span></div>
     <div class="radar-wrap">
       <svg class="radar" id="radar" viewBox="0 0 340 340" role="img" aria-label="九维驱动雷达图"></svg>
       <div class="radar-tip" id="radarTip" hidden></div>
@@ -166,6 +166,18 @@
     </div>
     <p class="empty" id="diaryEmpty">还没有日记。素材只来自真实记忆与梦，有经历后我会自己写。</p>
     <p class="diary-note">私聊 <b>/心 日记</b> 可查看、写、钉住、重写或删除。没有真实素材时不会凭空编一篇。</p>
+    <div class="diary-settings" id="diarySettingsBox">
+      <div class="diary-settings-head"><b>日记设置</b><span>控制每天什么时候自动写，以及梦要不要写进日记</span></div>
+      <div class="diary-settings-row">
+        <label class="source-row"><span>到点自动写日记</span><input type="checkbox" id="diaryEnabled" checked /></label>
+        <label class="source-row"><span>每天写入时间</span><input type="time" id="diaryWriteTime" value="22:30" /></label>
+        <label class="source-row"><span>把前一晚的梦写进日记（梦记）</span><input type="checkbox" id="diaryIncludeDream" checked /></label>
+      </div>
+      <div class="settings-actions">
+        <button type="button" class="primary-btn" id="diaryConfigSave">保存日记设置</button>
+        <span class="settings-status" id="diaryConfigStatus"></span>
+      </div>
+    </div>
   </section>
 
   <section class="card card-recent" data-view="now">
@@ -208,18 +220,16 @@
   </section>
 </main>
 
-<section class="settings-view" id="view-settings" hidden>
-  <div class="settings-head">
-    <h2>🌙 做梦偏好</h2>
-    <p>设置梦的风格与素材来源。留空 / 全开即保持默认行为，随时可改。</p>
-  </div>
-  <div class="settings-card">
+<section class="grid settings-view" id="view-settings" hidden>
+  <section class="card card-settings">
+    <div class="card-head"><h2>🌙 做梦偏好</h2><span class="hint ui-ver">页面版本 0.9.6 · 若数据回填异常请强制刷新</span></div>
+    <p class="settings-sub">设置梦的风格与素材来源。留空 / 全开即保持默认行为，随时可改。</p>
     <div class="settings-field">
       <div class="settings-label">风格倾向 <span>勾选后梦会偏向这些基调，可多选；留空则由睡前心情自然决定</span></div>
       <div class="dream-tags" id="dreamStyleTags"></div>
     </div>
     <div class="settings-field">
-      <div class="settings-label">自定义意象 <span>点选预设或手动新增，最多 6 个；全部删除则使用默认意象</span></div>
+      <div class="settings-label">自定义意象 <span>点选预设或手动新增，最多 10 个；全部删除则使用默认意象</span></div>
       <div class="extra-presets" id="dreamExtraPresets">
         <span class="extra-presets-label">常用风格</span>
       </div>
@@ -243,19 +253,19 @@
       <button type="button" class="primary-btn" id="dreamSave">保存设置</button>
       <span class="settings-status" id="dreamStatus"></span>
     </div>
-  </div>
+  </section>
 
-  <div class="settings-head">
-    <h2>🌱 人生档案</h2>
-    <p>填出生日期后，TA 会按真实年龄经历小学、中学、高中、大学、工作等阶段，并自动同步给自拍工作台的日程模式。留空则不启用。</p>
-  </div>
-  <div class="settings-card">
+  <section class="card card-settings">
+    <div class="card-head"><h2>🌱 人生档案</h2><span class="hint">按年龄自动成长</span></div>
+    <p class="settings-sub">填出生日期后，TA 会按真实年龄经历小学、中学、高中、大学、工作等阶段，并自动同步给自拍工作台的日程模式。留空则不启用。</p>
     <div class="settings-field">
-      <label class="source-row"><span>启用人生档案（按年龄自动成长）</span><input type="checkbox" id="lifeEnabled" /></label>
-    </div>
-    <div class="settings-field">
-      <div class="settings-label">出生日期 <span>格式 YYYY-MM-DD，如 2005-03-21；只填月日无法计算年龄</span></div>
-      <input type="date" id="lifeBirthDate" class="settings-input" />
+      <div class="life-top-row">
+        <label class="source-row life-enable"><span>启用人生档案（按年龄自动成长）</span><input type="checkbox" id="lifeEnabled" /></label>
+        <div class="life-birth">
+          <div class="settings-label">出生日期 <span>格式 YYYY-MM-DD，如 2005-03-21</span></div>
+          <input type="date" id="lifeBirthDate" class="settings-input" />
+        </div>
+      </div>
     </div>
     <div class="settings-field">
       <div class="settings-label">成长节点 <span>点选预设或手动添加，可单独删除；留空按默认年龄线走</span></div>
@@ -271,7 +281,36 @@
       <button type="button" class="primary-btn" id="lifeSave">保存档案</button>
       <span class="settings-status" id="lifeStatus"></span>
     </div>
-  </div>
+  </section>
+
+  <section class="card card-settings">
+    <div class="card-head"><h2>👥 人员关系</h2><span class="hint">selfie 衣库数据源</span></div>
+    <p class="settings-sub">鱼心是 selfie 衣库判断的唯一来源：精确平台优先于留空的通用配置，停用条目不参与。保存后立即对工作台生效。</p>
+    <div class="settings-field">
+      <div class="settings-label">新增关系 <span>平台留空表示通用；用户 ID 填 QQ 号或微信适配器上报的 ID；亲密度 0–100；有门槛的服装需要恋人 / 情侣 / 伴侣且亲密度足够</span></div>
+      <div class="relation-add-grid">
+        <input type="text" id="relName" class="settings-input" placeholder="关系名称，如 伴侣" maxlength="40" />
+        <input type="text" id="relPlatform" class="settings-input" placeholder="平台：QQ 填 aiocqhttp，微信填适配器名，留空通用" maxlength="60" />
+        <input type="text" id="relUserId" class="settings-input" placeholder="用户 ID（必填，如 QQ 号）" maxlength="100" />
+        <select id="relType" class="settings-input">
+          <option value="朋友">朋友</option><option value="暧昧">暧昧</option>
+          <option value="恋人">恋人</option><option value="情侣">情侣</option><option value="伴侣">伴侣</option>
+        </select>
+        <input type="number" id="relIntimacy" class="settings-input" value="50" min="0" max="100" step="1" aria-label="亲密度 0 到 100" />
+        <input type="text" id="relNotes" class="settings-input" placeholder="备注（可留空）" maxlength="200" />
+        <label class="source-row rel-lock"><span>锁定亲密度（不锁定则跟随鱼心自动更新）</span><input type="checkbox" id="relIntimacyLocked" /></label>
+        <button type="button" class="extra-add-btn" id="relAdd">加入列表</button>
+      </div>
+    </div>
+    <div class="settings-field">
+      <div class="settings-label">当前关系 <span>逐条删除；同名同平台同用户 ID 只保留一条启用记录</span></div>
+      <div class="relation-list" id="relationList"></div>
+    </div>
+    <div class="settings-actions">
+      <button type="button" class="primary-btn" id="relationSave">保存人员关系</button>
+      <span class="settings-status" id="relationStatus"></span>
+    </div>
+  </section>
 </section>
 
 <div class="wp-backdrop" id="wpBackdrop" hidden></div>
@@ -364,7 +403,7 @@
 </section>
 
 <div class="toast" id="toast" hidden></div>
-<script src="./fx.js"></script>
-<script src="./app.js"></script>
+<script src="./fx.js?v=0.9.6"></script>
+<script src="./app.js?v=0.9.6"></script>
 </body>
 </html>
