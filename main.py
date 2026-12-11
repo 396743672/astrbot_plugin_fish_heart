@@ -179,6 +179,23 @@ def _load_person_profiles():
 person_profiles_mod = _load_person_profiles()
 
 
+def _load_light_bond():
+    """轻量亲密底色：心境块被节流跳过的私聊轮次补一句；加载失败不影响本体。"""
+    try:
+        import importlib.util as _ilu
+        _p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "light_bond.py")
+        _spec = _ilu.spec_from_file_location("astrbot_plugin_fish_heart_light_bond", _p)
+        _mod = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_mod)
+        return _mod
+    except Exception as _e:
+        logger.warning("[鱼的心] 轻量亲密底色模块加载失败: %s", _fmt_exc(_e))
+        return None
+
+
+light_bond_mod = _load_light_bond()
+
+
 def _load_daily_vibe():
     """每日小气象（心情底色）同目录纯函数模块；加载失败不影响本体。"""
     try:
@@ -491,7 +508,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.9.6"
+VERSION = "0.9.7"
 
 # 做梦偏好配置：设置页允许选的风格标签白名单（与 _conf_schema.json 的 options 一致）
 DREAM_STYLE_OPTIONS: tuple[str, ...] = (
@@ -14438,6 +14455,29 @@ class EmotionCore(Star):
             if block and self._attach_injection(request, block):
                 turn_had_mood = True
                 self._dbg("已注入心境: %s", block.replace("\n", " / "))
+
+            # 完整心境块受同档 20 分钟节流：被跳过的轮次模型手里没有任何关系提示，
+            # 容易把开放式问题回成「嗯」「行」。这里给鱼主私聊补一句轻量亲密底色，
+            # 不含九维数值、不占节流名额；负面档/高压/关系未达标由 light_bond 内部过滤。
+            if (
+                not turn_had_mood
+                and light_bond_mod is not None
+                and not is_group
+                and not is_member_speaker
+            ):
+                _lb_drives = self.state.get("drives") or {}
+                _lb_line = light_bond_mod.light_bond_line(
+                    _lb_drives,
+                    turn_mode_after,
+                    bond_tone=bond_tone(_lb_drives),
+                    owner_private=True,
+                )
+                if _lb_line:
+                    _lb_line = self._adapt_prompt(_lb_line)
+                    if self._attach_injection(request, _lb_line):
+                        self._dbg(
+                            "已注入轻量亲密底色: %s", _lb_line.replace("\n", " / ")
+                        )
 
             # 非秒回/非晚安的私聊回话：本轮先带着「着急」等等待心境回应，
             # 随后温和回落期待，避免对方回来聊了半天她还一直卡在「着急」。
