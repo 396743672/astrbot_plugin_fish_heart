@@ -15,14 +15,17 @@
   const API_IDENTITY = "identity";
   const API_DREAM_CONFIG = "dream-config";
   const API_LIFE_PROFILE = "life-profile";
+  const API_DIARY_CONFIG = "diary-config";
+  const API_RELATIONS = "relations";
   const DREAM_EXTRA_TAGS_DEFAULT = "下雨的窗台,深夜便利店,旧书店,海边的风";
   // 自定义意象预设：点选即加入列表，和手新增走同一套增删逻辑
   const DREAM_EXTRA_PRESETS = [
     "仙侠", "妖魔鬼怪", "温暖和平", "现代", "未来", "温馨日常",
     "下雨的窗台", "深夜便利店", "旧书店", "海边的风",
   ];
-  const DREAM_EXTRA_MAX = 6;
+  const DREAM_EXTRA_MAX = 10;
   let DREAM_EXTRA_TAGS = [];
+  let RELATION_ROWS = [];
   const PERSONA_STORAGE_KEY = "fish_heart.selected_persona_id";
   const WP_MAX_BYTES = 4 * 1024 * 1024;
   const WP_MAX_EDGE = 1920;
@@ -309,6 +312,12 @@
 
   /** 该维度的"满格线"：依恋/亲密实际到不了 100，按 85 画满，
    *  否则那两条腿永远是短的、看着像坏了。其余维度仍是 100。 */
+  // 雷达显示最近私聊对象的九维影子档案；群聊/无档案时后端回落 d.drives。
+  function radarDrivesOf(d) {
+    const custom = (d && d.radar_drives) || null;
+    return (custom && typeof custom === "object") ? custom : ((d && d.drives) || {});
+  }
+
   function fillRatio(drives, k) {
     const max = Number((drives._max && drives._max[k]) || 100) || 100;
     return Math.min(1, clamp100(drives[k]) / max);
@@ -1426,7 +1435,7 @@
     if (rebuild) box.replaceChildren();
 
     DRIVE_ORDER.forEach((k) => {
-      const v = Number((d.drives || {})[k]) || 0;
+      const v = Number((radarDrivesOf(d) || {})[k]) || 0;
       const dm = Number((d.display_max || {})[k]) || 100;
       const pct = normInt(v, dm);
       let s = rebuild ? null : existing[k];
@@ -1840,7 +1849,14 @@
       ? FX.diffSnapshot(personaKey, collectNumericSnapshot(d))
       : { samePersona: false, prevValues: {}, deltas: {} };
 
-    const drives = { ...d.drives, _cn: d.drives_cn || {}, _max: d.display_max || {} };
+    const drives = { ...radarDrivesOf(d), _cn: d.drives_cn || {}, _max: d.display_max || {} };
+    const radarHint = $("radarHint");
+    if (radarHint) {
+      const profile = d.radar_profile || {};
+      radarHint.textContent = profile.source === "person"
+        ? "最近私聊 · " + String(profile.label || profile.key || "")
+        : "越靠外越强";
+    }
     guard("雷达", () => drawRadar(drives, d, isPersonaSwitch));
     guard("图例", () => renderRadarLegend(d));
     guard("此刻", () => renderVitals(d, diffInfo));
@@ -1997,7 +2013,23 @@
     }
     const settings = $("view-settings");
     if (settings) settings.hidden = view !== "settings";
-    if (view === "settings") { loadDreamConfig(); loadLifeProfile(); }
+    if (view === "settings") loadSettings();
+    if (view === "diary") loadDiaryConfig();
+  }
+
+  // 设置页三张卡片必须串行回填：AstrBot 桥接并发 api:get 存在竞态，
+  // 同时发起多个请求时只有第一个能拿到数据，后两张会被清空。
+  let SETTINGS_LOADING = false;
+  async function loadSettings() {
+    if (SETTINGS_LOADING) return;
+    SETTINGS_LOADING = true;
+    try {
+      await loadDreamConfig();
+      await loadLifeProfile();
+      await loadRelations();
+    } finally {
+      SETTINGS_LOADING = false;
+    }
   }
 
   // ---------- 设置页：做梦偏好配置 ----------
@@ -2013,8 +2045,7 @@
       if (!VIEW) VIEW = await waitForBridge();
       if (!VIEW || typeof VIEW.apiGet !== "function") throw new Error("当前环境不支持读取配置");
       const res = await VIEW.apiGet(API_DREAM_CONFIG);
-      if (res && res.ok === false) throw new Error(res.error || "读取配置失败");
-      const data = (res && res.data) ? res.data : {};
+      const data = configData(res);
       // 风格标签按钮：用后端返回的 options 渲染，当前值高亮
       const wrap = $("dreamStyleTags");
       if (wrap) {
@@ -2109,6 +2140,30 @@
     renderExtraTags();
   }
 
+  function unwrapApi(res) {
+    // 桥接层可能返回 AstrBot 外层 {status,data}，也可能直接是插件 {ok,data}。
+    const body = (res && typeof res === "object" && "data" in res &&
+                  ("status" in res || "message" in res)) ? res.data : res;
+    if (!body || typeof body !== "object") throw new Error("服务返回格式异常");
+    if (body.ok === false || (res && res.status === "error")) {
+      throw new Error(body.error || (res && res.message) || "保存失败");
+    }
+    return body;
+  }
+
+  // 读取配置统一走这里。AstrBot 桥接有三种返回形态，必须都兼容，否则会
+  // 把真实配置读成空对象，保存后表单又回退到默认值：
+  //   1) 插件原生 {ok:true, data:{...}}
+  //   2) 宿主再包一层 {status:"ok", data:{ok:true, data:{...}}}
+  //   3) 宿主压平 {status:"ok", data:{...}}  ← 关键：data 本身就是配置
+  function configData(res) {
+    const body = unwrapApi(res);
+    if (!body || typeof body !== "object") return {};
+    if (body.data && typeof body.data === "object") return body.data;
+    // 压平形态：unwrapApi 已剥掉 status，body 即为配置本体。
+    return body;
+  }
+
   async function saveDreamConfig() {
     const status = $("dreamStatus");
     const btn = $("dreamSave");
@@ -2123,10 +2178,10 @@
       document.querySelectorAll("#view-settings [data-source]").forEach(function (cb) {
         source[cb.dataset.source] = !!cb.checked;
       });
-      const res = await VIEW.apiPost(API_DREAM_CONFIG, {
+      unwrapApi(await VIEW.apiPost(API_DREAM_CONFIG, {
         action: "set", style_tags: tags, extra_tags: extra, source: source,
-      });
-      if (res && res.ok === false) throw new Error(res.error || "保存失败");
+      }));
+      await loadDreamConfig();
       if (status) status.textContent = "已保存";
       toast("做梦偏好已保存");
     } catch (e) {
@@ -2218,7 +2273,7 @@
       if (!VIEW) VIEW = await waitForBridge();
       if (!VIEW || typeof VIEW.apiGet !== "function") return;
       const res = await VIEW.apiGet(API_LIFE_PROFILE);
-      const data = (res && res.data) || {};
+      const data = configData(res);
       const enabled = $("lifeEnabled");
       if (enabled) enabled.checked = !!data.enabled;
       const birth = $("lifeBirthDate");
@@ -2242,16 +2297,202 @@
     try {
       if (!VIEW) VIEW = await waitForBridge();
       if (!VIEW || typeof VIEW.apiPost !== "function") throw new Error("当前环境不支持保存配置");
-      const res = await VIEW.apiPost(API_LIFE_PROFILE, {
+      const res = unwrapApi(await VIEW.apiPost(API_LIFE_PROFILE, {
         action: "set",
         enabled: !!($("lifeEnabled") && $("lifeEnabled").checked),
         birth_date: ($("lifeBirthDate") || {}).value || "",
         events: LIFE_EVENTS.slice(),
-      });
-      if (res && res.ok === false) throw new Error(res.error || "保存失败");
-      renderLifeSnapshot((res.data || {}).snapshot);
+      }));
+      renderLifeSnapshot(configData(res).snapshot);
+      await loadLifeProfile();
       if (status) status.textContent = "已保存";
       toast("人生档案已保存");
+    } catch (e) {
+      if (status) status.textContent = "保存失败：" + (e && e.message ? e.message : e);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  // ---------- 日记本：撰写时间与梦记开关 ----------
+  function setCheck(id, value) {
+    const el = $(id);
+    if (el) el.checked = !!value;
+  }
+
+  async function loadDiaryConfig() {
+    try {
+      if (!VIEW) VIEW = await waitForBridge();
+      if (!VIEW || typeof VIEW.apiGet !== "function") return;
+      const res = await VIEW.apiGet(API_DIARY_CONFIG);
+      const data = configData(res);
+      setCheck("#diaryEnabled", data.enabled !== false);
+      setCheck("#diaryIncludeDream", data.include_dream !== false);
+      const time = $("diaryWriteTime");
+      if (time) time.value = String(data.write_time || "22:30");
+    } catch (_) {
+      // 读不到时保留页面默认值，不影响日记展示
+    }
+  }
+
+  async function saveDiaryConfig() {
+    const status = $("diaryConfigStatus");
+    const btn = $("diaryConfigSave");
+    if (btn) btn.disabled = true;
+    try {
+      if (!VIEW) VIEW = await waitForBridge();
+      if (!VIEW || typeof VIEW.apiPost !== "function") throw new Error("当前环境不支持保存配置");
+      const time = $("diaryWriteTime");
+      const res = await VIEW.apiPost(API_DIARY_CONFIG, {
+        action: "set",
+        enabled: !!($("diaryEnabled") && $("diaryEnabled").checked),
+        write_time: (time && time.value) || "22:30",
+        include_dream: !!($("diaryIncludeDream") && $("diaryIncludeDream").checked),
+      });
+      if (res && res.ok === false) throw new Error(res.error || "保存失败");
+      if (status) status.textContent = "已保存";
+      toast("日记设置已保存");
+    } catch (e) {
+      if (status) status.textContent = "保存失败：" + (e && e.message ? e.message : e);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  // ---------- 设置页：人员关系（鱼心为唯一数据源） ----------
+  function renderRelations() {
+    const list = $("relationList");
+    if (!list) return;
+    list.replaceChildren();
+    if (!RELATION_ROWS.length) {
+      const empty = document.createElement("div");
+      empty.className = "relation-empty";
+      empty.textContent = "暂无人员关系。添加后保存，selfie 衣库即可按关系门槛选衣。";
+      list.appendChild(empty);
+      return;
+    }
+    RELATION_ROWS.forEach(function (row, idx) {
+      const line = document.createElement("div");
+      line.className = "relation-row" + (row.enabled === false ? " relation-off" : "");
+      const top = document.createElement("div");
+      top.className = "relation-line rel-top";
+      const bottom = document.createElement("div");
+      bottom.className = "relation-line rel-bottom";
+
+      const name = document.createElement("span");
+      name.className = "rel-name";
+      name.textContent = String(row.name || row.user_id || "未命名");
+      const type = document.createElement("span");
+      type.className = "rel-type";
+      type.textContent = String(row.type || "朋友");
+      const lockTag = document.createElement("span");
+      lockTag.className = "rel-lock-tag";
+      lockTag.textContent = row.intimacy_locked === true ? "锁定" : "跟随鱼心";
+      const intimacy = document.createElement("input");
+      intimacy.type = "number";
+      intimacy.className = "settings-input rel-intimacy-input";
+      intimacy.min = "0"; intimacy.max = "100"; intimacy.step = "1";
+      intimacy.value = String(row.intimacy == null ? 0 : row.intimacy);
+      intimacy.title = "亲密度 0–100";
+      intimacy.addEventListener("change", function () {
+        const v = Number(intimacy.value);
+        RELATION_ROWS[idx].intimacy = Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0;
+        intimacy.value = String(RELATION_ROWS[idx].intimacy);
+      });
+      const lock = document.createElement("label");
+      lock.className = "source-row rel-lock-mini";
+      lock.title = "锁定后固定用手填亲密，不跟随鱼心演化";
+      const lockBox = document.createElement("input");
+      lockBox.type = "checkbox";
+      lockBox.checked = row.intimacy_locked === true;
+      lockBox.addEventListener("change", function () {
+        RELATION_ROWS[idx].intimacy_locked = !!lockBox.checked;
+        lockTag.textContent = lockBox.checked ? "锁定" : "跟随鱼心";
+      });
+      lock.appendChild(document.createTextNode("锁定"));
+      lock.appendChild(lockBox);
+      const enable = document.createElement("input");
+      enable.type = "checkbox";
+      enable.className = "rel-enable";
+      enable.checked = row.enabled !== false;
+      enable.title = "启用";
+      enable.addEventListener("change", function () {
+        RELATION_ROWS[idx].enabled = !!enable.checked;
+        line.classList.toggle("relation-off", !enable.checked);
+      });
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "relation-del";
+      del.textContent = "×";
+      del.setAttribute("aria-label", "删除 " + String(row.name || row.user_id || "关系"));
+      del.addEventListener("click", function () {
+        RELATION_ROWS.splice(idx, 1);
+        renderRelations();
+      });
+      const who = document.createElement("span");
+      who.className = "rel-who";
+      who.textContent = "平台 " + String(row.platform || "通用") + " · ID " + String(row.user_id || "");
+      const notes = document.createElement("span");
+      notes.className = "rel-notes";
+      notes.textContent = String(row.notes || "无备注");
+
+      top.appendChild(name); top.appendChild(type); top.appendChild(lockTag);
+      top.appendChild(intimacy); top.appendChild(lock); top.appendChild(enable); top.appendChild(del);
+      bottom.appendChild(who); bottom.appendChild(notes);
+      line.appendChild(top); line.appendChild(bottom);
+      list.appendChild(line);
+    });
+  }
+
+  function addRelation() {
+    const userId = String(($("relUserId") || {}).value || "").trim();
+    if (!userId) { toast("请先填用户 ID"); return; }
+    const rawIntimacy = Number(($("relIntimacy") || {}).value);
+    const intimacy = Number.isFinite(rawIntimacy) ? Math.max(0, Math.min(100, rawIntimacy)) : 50;
+    RELATION_ROWS.push({
+      id: "rel_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+      name: String(($("relName") || {}).value || "").trim() || userId,
+      platform: String(($("relPlatform") || {}).value || "").trim(),
+      user_id: userId,
+      notes: String(($("relNotes") || {}).value || "").trim(),
+      type: String(($("relType") || {}).value || "朋友"),
+      intimacy: intimacy,
+      intimacy_locked: !!($("relIntimacyLocked") && $("relIntimacyLocked").checked),
+      enabled: true,
+    });
+    ["relName", "relPlatform", "relUserId", "relNotes"].forEach(function (id) {
+      const el = $(id);
+      if (el) el.value = "";
+    });
+    renderRelations();
+  }
+
+  async function loadRelations() {
+    try {
+      if (!VIEW) VIEW = await waitForBridge();
+      if (!VIEW || typeof VIEW.apiGet !== "function") return;
+      const res = await VIEW.apiGet(API_RELATIONS);
+      const data = configData(res);
+      RELATION_ROWS = (data.entries || []).map(function (row) {
+        return Object.assign({}, row);
+      });
+      renderRelations();
+    } catch (_) {
+      // 读不到时保持空列表，不猜数据
+    }
+  }
+
+  async function saveRelations() {
+    const status = $("relationStatus");
+    const btn = $("relationSave");
+    if (btn) btn.disabled = true;
+    try {
+      if (!VIEW) VIEW = await waitForBridge();
+      if (!VIEW || typeof VIEW.apiPost !== "function") throw new Error("当前环境不支持保存配置");
+      unwrapApi(await VIEW.apiPost(API_RELATIONS, { action: "set", entries: RELATION_ROWS }));
+      await loadRelations();
+      if (status) status.textContent = "已保存";
+      toast("人员关系已保存，工作台衣库下次读取即生效");
     } catch (e) {
       if (status) status.textContent = "保存失败：" + (e && e.message ? e.message : e);
     } finally {
@@ -2267,6 +2508,16 @@
     if (save) save.addEventListener("click", saveDreamConfig);
     const lifeSave = $("lifeSave");
     if (lifeSave) lifeSave.addEventListener("click", saveLifeProfile);
+    const diaryConfigSave = $("diaryConfigSave");
+    if (diaryConfigSave) diaryConfigSave.addEventListener("click", saveDiaryConfig);
+    const relAdd = $("relAdd");
+    if (relAdd) relAdd.addEventListener("click", addRelation);
+    const relationSave = $("relationSave");
+    if (relationSave) relationSave.addEventListener("click", saveRelations);
+    const relUserId = $("relUserId");
+    if (relUserId) relUserId.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" || e.keyCode === 13) { e.preventDefault(); addRelation(); }
+    });
     const lifeAdd = $("lifeEventAdd");
     if (lifeAdd) lifeAdd.addEventListener("click", function () {
       addLifeEvent(($("lifeEventInput") || {}).value);
