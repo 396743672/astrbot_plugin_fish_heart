@@ -145,6 +145,40 @@ def _load_life_profile():
 life_profile_mod = _load_life_profile()
 
 
+def _load_relations():
+    """人员关系档案（衣库判断的唯一数据源）；加载失败不影响本体。"""
+    try:
+        import importlib.util as _ilu
+        _p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "relations.py")
+        _spec = _ilu.spec_from_file_location("astrbot_plugin_fish_heart_relations", _p)
+        _mod = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_mod)
+        return _mod
+    except Exception as _e:
+        logger.warning("[鱼的心] 人员关系模块加载失败: %s", _fmt_exc(_e))
+        return None
+
+
+relations_mod = _load_relations()
+
+
+def _load_person_profiles():
+    """按用户隔离的九维影子档案；加载失败不影响鱼心本体。"""
+    try:
+        import importlib.util as _ilu
+        _p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "person_profiles.py")
+        _spec = _ilu.spec_from_file_location("astrbot_plugin_fish_heart_person_profiles", _p)
+        _mod = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_mod)
+        return _mod
+    except Exception as _e:
+        logger.warning("[鱼的心] 按用户九维档案模块加载失败: %s", _fmt_exc(_e))
+        return None
+
+
+person_profiles_mod = _load_person_profiles()
+
+
 def _load_daily_vibe():
     """每日小气象（心情底色）同目录纯函数模块；加载失败不影响本体。"""
     try:
@@ -457,7 +491,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.8.0"
+VERSION = "0.9.6"
 
 # 做梦偏好配置：设置页允许选的风格标签白名单（与 _conf_schema.json 的 options 一致）
 DREAM_STYLE_OPTIONS: tuple[str, ...] = (
@@ -12519,7 +12553,8 @@ class EmotionCore(Star):
 
     def _apply_event(
         self, name: str, weight: float = 1.0, is_group: bool = False,
-        is_owner: bool = False, text: str = "",
+        is_owner: bool = False, text: str = "", *,
+        profile_key: str = "", is_private: bool = False, speaker_label: str = "",
     ) -> None:
         eff = EVENT_EFFECTS.get(name)
         if not eff:
@@ -12656,6 +12691,12 @@ class EmotionCore(Star):
                     new = min(new, max(GROUP_CAPS[k], old))
                 drives[k] = new
                 applied[k] = applied.get(k, 0.0) + (new - old)
+        # 同一批实际生效的增量也记到说话人的九维影子档案；不影响全局 drives。
+        if profile_key and applied:
+            self._sync_person_profile(
+                profile_key, applied, name,
+                is_private=is_private, label=speaker_label,
+            )
         # 刚跨进"回避"：群里先放她回一句（受伤的那一句），之后才彻底闭麦。
         # 只在这一刻给，不是每个事件都给——否则群友每说一句她就多一次豁免。
         if (
@@ -13927,6 +13968,8 @@ class EmotionCore(Star):
             # 先认人：群友模式里 A 惹的生气不能撒到 B 头上。
             owner_sender = self._is_bound_owner(event, umo)
             speaker_key = self._speaker_key(event, umo, owner_sender)
+            profile_key = self._person_profile_key(event, owner_sender)
+            speaker_label = self._sender_label(event)
             base_mode_before = mode_of(float(self.state.get("blame_pressure", 0.0)))
             turn_mode_before = self._mode_for_speaker(speaker_key, base_mode_before)
             blame_before_turn = float(self.state.get("blame_pressure", 0.0))
@@ -14127,7 +14170,9 @@ class EmotionCore(Star):
                     )
                     continue
                 applied = self._apply_event(
-                    ev, weight, is_group, owner_sender, text=text
+                    ev, weight, is_group, owner_sender, text=text,
+                    profile_key=profile_key, is_private=not is_group,
+                    speaker_label=speaker_label,
                 )
                 desire_only = bool((applied or {}).pop("_desire_only", 0))
                 event_log.append(
@@ -19253,7 +19298,7 @@ class EmotionCore(Star):
                 rem_ok, _rem_seg = sleep_stages_mod.dream_allowed(
                     win[0], win[1], kind="nap" if is_nap else "night"
                 )
-                _dbg("REM 门控: window=%s ok=%s", win, rem_ok)
+                self._dbg("REM 门控: window=%s ok=%s", win, rem_ok)
                 if not rem_ok:
                     # 与「本次无梦」同路径落状态，避免心跳反复重试
                     d["day"] = dream_day
@@ -19885,6 +19930,8 @@ class EmotionCore(Star):
                 sleep_bits["label"] = "睡饱了精神不错"
                 sleep_bits["rested"] = True
         out["sleep"] = sleep_bits
+        if not bool(self._cfg("diary.include_dream", True)):
+            out["dream_text"] = ""
         return out
 
     async def _maybe_compose_diary(self, now_dt=None, *, force: bool = False) -> str:
@@ -19893,6 +19940,12 @@ class EmotionCore(Star):
             return ""
         dt = now_dt or self._now()
         day = self._logical_day(dt)
+        if not force and not diary_mod.scheduled_now(
+            dt,
+            self._cfg("diary.write_time", "22:30"),
+            bool(self._cfg("diary.enabled", True)),
+        ):
+            return ""
         d = self._diary_state()
         if not force and not diary_mod.should_compose(d, day):
             return ""
@@ -26965,6 +27018,8 @@ class EmotionCore(Star):
             ("identity", self._web_identity, ["GET", "POST"], "鱼的心：按人格读写性别设定"),
             ("dream-config", self._web_dream_config, ["GET", "POST"], "鱼的心：读写做梦偏好配置"),
             ("life-profile", self._web_life_profile, ["GET", "POST"], "鱼的心：读写人生档案"),
+            ("diary-config", self._web_diary_config, ["GET", "POST"], "鱼的心：读写日记撰写时间与梦记开关"),
+            ("relations", self._web_relations, ["GET", "POST"], "鱼的心：读写人员关系档案"),
         ]
         routes = [
             (
@@ -28000,9 +28055,35 @@ class EmotionCore(Star):
         fresh_let_go = _fresh(st.get("last_let_go"))
         if fresh_let_go.get("mood"):
             fresh_let_go["mood"] = self._adapt_ui(str(fresh_let_go.get("mood") or ""))
+        # 「此刻」雷达按最近私聊对象自动切到他的九维影子档案；
+        # 群聊 / 无档案 / 已过期都回落鱼心当前人格，绝不回写全局 drives。
+        radar_drives = dict(st.get("drives") or {})
+        radar_profile = {"source": "persona", "key": "", "label": "鱼心当前"}
+        if person_profiles_mod is not None:
+            key = person_profiles_mod.latest_private(
+                self._person_profiles(), now=float(now_ts or 0.0)
+            )
+            if key:
+                row = self._person_profiles().get(key)
+                label = str((row or {}).get("label") or key)
+                locked = None
+                raw_rel = self._cfg("relationships.entries", []) or []
+                if isinstance(raw_rel, list):
+                    for rel in raw_rel:
+                        if (isinstance(rel, dict)
+                                and str(rel.get("user_id", "")) == key
+                                and rel.get("enabled") is not False
+                                and rel.get("intimacy_locked") is True):
+                            locked = rel.get("intimacy")
+                            label = str(rel.get("name") or label)
+                            break
+                radar_drives = self._person_profile_drives(key, locked)
+                radar_profile = {"source": "person", "key": key, "label": label}
         return {
             "version": st.get("version"),
             "plugin_version": VERSION,
+            "radar_drives": radar_drives,
+            "radar_profile": radar_profile,
             "now": now_ts,
             "identity": self._identity_info(),
             "daily_vibe": {
@@ -28531,7 +28612,7 @@ class EmotionCore(Star):
             extra_parts = [str(x).strip() for x in extra if str(x).strip()]
         else:
             extra_parts = [x.strip() for x in re.split(r"[,，、]", str(extra or "")) if x.strip()]
-        extra_s = ",".join(extra_parts[:6])[:180]
+        extra_s = ",".join(extra_parts[:10])[:240]
         # 素材来源：只认 5 个键，只认 bool，缺省 True
         raw_src = data.get("source")
         source: dict[str, bool] = {}
@@ -28579,7 +28660,8 @@ class EmotionCore(Star):
                 ok = bool(self._cfg_set_path(paths[2], clean["source"])) and ok
                 if not ok:
                     raise OSError("写入配置项失败")
-                self._cfg_save()
+                if not self._cfg_save():
+                    raise OSError("配置写盘失败，请检查 AstrBot 配置目录权限")
             except Exception:
                 for p, v in prev.items():
                     self._cfg_set_path(p, v)
@@ -28663,6 +28745,208 @@ class EmotionCore(Star):
             return {"ok": True, "data": data}
         except Exception as e:
             logger.warning("[鱼的心] 人生档案读写失败: %s", _fmt_exc(e))
+            return {"ok": False, "error": _fmt_exc(e), "data": {}}
+
+    def fish_heart_mood_snapshot(self) -> dict:
+        """对外只读协议：selfie 等插件取此刻心情，不得写状态或本地重建心情。"""
+        try:
+            snap = self._mood_snapshot()
+            label = str(snap.get("mood") or "平静")
+            drives = snap.get("drives") or {}
+            deviation = max(
+                (abs(float(v or 0.0) - 50.0) / 50.0 for v in drives.values()),
+                default=0.0,
+            )
+            blame = min(1.0, max(0.0, float(snap.get("blame", 0.0) or 0.0) / 100.0))
+            expectation = min(1.0, max(0.0, float(snap.get("expectation", 0.0) or 0.0) / 100.0))
+            intensity = min(1.0, 0.25 + 0.55 * min(1.0, deviation)
+                            + 0.15 * blame + 0.10 * expectation)
+            return {
+                "valid": True,
+                "label": label,
+                "intensity": round(intensity, 3),
+                "reason": "来自鱼心此刻心境",
+                "source": "fish_heart",
+                "mode": snap.get("mode", ""),
+                "drives": drives,
+                "blame": snap.get("blame", 0.0),
+                "doubt": snap.get("doubt", 0.0),
+            }
+        except Exception as exc:
+            logger.debug("[鱼的心] 心情快照读取失败: %s", _fmt_exc(exc))
+            return {"valid": False, "label": "", "intensity": 0.0,
+                    "reason": "", "source": "fish_heart_unavailable"}
+
+    # ---------------- 按用户九维影子档案 ----------------
+
+    def _person_profile_key(self, event, is_owner: bool = False) -> str:
+        """用真实 sender_id 分人；私聊不再被压成 owner，群友也能各记各的。"""
+        if person_profiles_mod is None:
+            return ""
+        sid = self._sender_id(event)
+        return person_profiles_mod.clean_key(sid, self._sender_label(event))
+
+    def _person_profiles(self) -> dict:
+        if not isinstance(getattr(self, "state", None), dict):
+            return {}
+        rows = self.state.get("person_profiles")
+        if not isinstance(rows, dict):
+            rows = {}
+            self.state["person_profiles"] = rows
+        return rows
+
+    def _sync_person_profile(
+        self, key: str, applied: dict, name: str, *,
+        is_private: bool = False, label: str = "",
+    ) -> None:
+        """把事件实际生效的增量同时记到说话人档案；不回写全局 drives。"""
+        if not key or person_profiles_mod is None or not isinstance(applied, dict):
+            return
+        profiles = self._person_profiles()
+        if not profiles:
+            return
+        now = time.time()
+        row = profiles.get(key)
+        if not isinstance(row, dict):
+            row = person_profiles_mod.new_profile(now, label=label)
+        person_profiles_mod.apply_deltas(
+            row, applied, now=now, name=name, is_private=is_private,
+            tick_minutes=self._tick_interval(), label=label,
+        )
+        profiles[key] = row
+        if len(profiles) > 80:
+            protected = []
+            raw = self._cfg("relationships.entries", []) or []
+            if isinstance(raw, list):
+                protected = [str(e.get("user_id", "")) for e in raw
+                             if isinstance(e, dict) and e.get("user_id")]
+            self.state["person_profiles"] = person_profiles_mod.prune(
+                profiles, cap=60, ttl_days=30, now=now, protected=protected,
+            )
+
+    def _person_profile_drives(self, key: str, locked_intimacy=None) -> dict:
+        """取某人有效九维；锁定亲密只覆盖本人那份。"""
+        if person_profiles_mod is None:
+            return dict((getattr(self, "state", {}) or {}).get("drives") or {})
+        row = self._person_profiles().get(str(key or ""))
+        if isinstance(row, dict):
+            person_profiles_mod.decay_profile(row, time.time(), self._tick_interval())
+        return person_profiles_mod.effective_drives(row, locked_intimacy)
+
+    def fish_heart_relationships(self) -> dict:
+        """对外只读协议：衣库判断用的人员关系唯一数据源。"""
+        if relations_mod is None:
+            return {"valid": False, "entries": [], "reason": "module_unavailable"}
+        try:
+            raw = self._cfg("relationships.entries", []) or []
+            entries = relations_mod.normalize_entries(raw)
+            # 未锁定条目按「这个人自己的九维档案」亲密值同步；没有档案时
+            # 才回落鱼心全局当前亲密。锁定条目保留手填值，绝不回写全局。
+            snap = self._mood_snapshot()
+            intimacy = float((snap.get("drives") or {}).get("intimacy", 60.0) or 60.0)
+            values = {}
+            for e in entries:
+                uid = str(e.get("user_id", ""))
+                if not uid:
+                    continue
+                values[uid] = self._person_profile_drives(uid)["intimacy"]
+            entries = relations_mod.sync_intimacy(entries, values, default=intimacy)
+            return {"valid": True, "entries": entries, "source": "fish_heart"}
+        except Exception as exc:
+            logger.debug("[鱼的心] 人员关系读取失败: %s", _fmt_exc(exc))
+            return {"valid": False, "entries": [], "reason": "invalid_config"}
+
+    @staticmethod
+    def _sanitize_diary_config(raw: dict) -> dict:
+        raw = raw if isinstance(raw, dict) else {}
+        include_dream = raw.get("include_dream", True)
+        return {
+            "enabled": bool(raw.get("enabled", True)),
+            "write_time": (diary_mod.clean_write_time(raw.get("write_time", "22:30"))
+                           if diary_mod is not None else "22:30"),
+            "include_dream": include_dream if isinstance(include_dream, bool) else True,
+        }
+
+    async def _web_diary_config(self, **kwargs) -> dict:
+        """日记本内的自动撰写时间与梦记开关；GET 读，POST 写盘。"""
+        try:
+            params = await self._collect_web_params(kwargs)
+            action = str(self._extract_web_field(params, "action", "get") or "get").lower()
+            if action not in ("get", "set"):
+                raise ValueError(f"不支持的操作：{action}")
+            if action == "set":
+                if diary_mod is None:
+                    raise OSError("日记模块未加载")
+                clean = self._sanitize_diary_config({
+                    "enabled": self._extract_web_field(params, "enabled", True),
+                    "write_time": self._extract_web_field(params, "write_time", "22:30"),
+                    "include_dream": self._extract_web_field(params, "include_dream", True),
+                })
+                paths = ("diary.enabled", "diary.write_time", "diary.include_dream")
+                values = (clean["enabled"], clean["write_time"], clean["include_dream"])
+                prev = {p: copy.deepcopy(self._cfg(p)) for p in paths}
+                try:
+                    for path, value in zip(paths, values):
+                        if not self._cfg_set_path(path, value):
+                            raise OSError("写入配置项失败")
+                    if not self._cfg_save():
+                        raise OSError("配置写盘失败，请检查 AstrBot 配置目录权限")
+                except Exception:
+                    for path, value in prev.items():
+                        self._cfg_set_path(path, value)
+                    raise
+            data = self._sanitize_diary_config({
+                "enabled": self._cfg("diary.enabled", True),
+                "write_time": self._cfg("diary.write_time", "22:30"),
+                "include_dream": self._cfg("diary.include_dream", True),
+            })
+            return {"ok": True, "data": data}
+        except Exception as e:
+            logger.warning("[鱼的心] 日记配置读写失败: %s", _fmt_exc(e))
+            return {"ok": False, "error": _fmt_exc(e), "data": {}}
+
+    async def _web_relations(self, **kwargs) -> dict:
+        """鱼心人员关系档案；GET 读，POST 全量写盘（selfie 只读消费）。"""
+        if relations_mod is None:
+            return {"ok": False, "error": "人员关系模块未加载", "data": {}}
+        try:
+            params = await self._collect_web_params(kwargs)
+            action = str(self._extract_web_field(params, "action", "get") or "get").lower()
+            if action not in ("get", "set"):
+                raise ValueError(f"不支持的操作：{action}")
+            if action == "set":
+                raw_entries = self._extract_web_field(params, "entries", [])
+                if isinstance(raw_entries, dict):
+                    raw_entries = raw_entries.get("entries", [])
+                if not isinstance(raw_entries, list):
+                    raise ValueError("人员关系格式无效，请刷新后重试")
+                prepared = []
+                for row in raw_entries:
+                    if not isinstance(row, dict):
+                        raise ValueError("人员关系格式无效，请刷新后重试")
+                    item = dict(row)
+                    if not str(item.get("id") or "").strip():
+                        item["id"] = "rel_" + uuid.uuid4().hex[:12]
+                    prepared.append(item)
+                clean = relations_mod.normalize_entries(prepared)
+                path = "relationships.entries"
+                prev = copy.deepcopy(self._cfg(path))
+                try:
+                    if not self._cfg_set_path(path, clean):
+                        raise OSError("写入配置项失败")
+                    if not self._cfg_save():
+                        raise OSError("配置写盘失败，请检查 AstrBot 配置目录权限")
+                except Exception:
+                    self._cfg_set_path(path, prev)
+                    raise
+            snapshot = self.fish_heart_relationships()
+            return {"ok": True, "data": {
+                "entries": snapshot.get("entries") or [],
+                "fields": list(relations_mod.FIELDS),
+                "types": list(relations_mod.TYPES),
+            }}
+        except Exception as e:
+            logger.warning("[鱼的心] 人员关系读写失败: %s", _fmt_exc(e))
             return {"ok": False, "error": _fmt_exc(e), "data": {}}
 
     async def _web_identity(self, **kwargs) -> dict:
@@ -30034,12 +30318,20 @@ class EmotionCore(Star):
         return True
 
     def _cfg_save(self) -> bool:
-        """把配置写回磁盘；测试 / 普通 dict 没有 save_config 就只内存生效。"""
+        """把配置写回磁盘；兼容原生 AstrBotConfig 与纯 dict 两种部署形态。"""
         save = getattr(self.cfg, "save_config", None)
-        if not callable(save):
+        if callable(save):
+            try:
+                save()
+                return True
+            except Exception as e:
+                logger.warning("[鱼的心] 配置写盘失败（本次运行仍生效）: %s", _fmt_exc(e))
+                return False
+        update = getattr(getattr(self, "context", None), "update_config", None)
+        if not callable(update):
             return False
         try:
-            save()
+            update(self.cfg)
             return True
         except Exception as e:
             logger.warning("[鱼的心] 配置写盘失败（本次运行仍生效）: %s", _fmt_exc(e))
