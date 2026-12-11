@@ -2552,17 +2552,22 @@ html[data-fx="off"] *::after {
   border-color:var(--mode);
 }
 /* 卡片按归属页签显隐；[hidden] 已在全局强制 display:none */
+/* 设置页与「此刻」共用 .grid + .card：同宽卡片、同间距、同断点。
+   卡片高度自适应，避免沿用 416px 固定高度造成内容溢出或大片留白。 */
 .settings-view {
-  position:relative; z-index:2; width:min(760px,94vw); margin:0 auto 40px;
+  position:relative; z-index:2; width:min(1360px,94vw); margin:0 auto 40px;
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr));
+  align-items:stretch; gap:20px;
 }
-.settings-head { text-align:center; margin-bottom:18px; }
-.settings-head h2 { font-size:18px; margin:0 0 6px; }
-.settings-head p { font-size:12px; color:var(--muted); margin:0; }
-.settings-card {
-  background:linear-gradient(165deg,var(--card-a),var(--card-b));
-  border:1px solid var(--line); border-radius:var(--radius);
-  box-shadow:var(--shadow); padding:22px 24px;
-}
+.settings-view .card { height:auto; min-height:0; }
+.settings-sub { font-size:11.5px; color:var(--muted); margin:0 0 4px; line-height:1.5; }
+.ui-ver { font-size:10.5px; font-weight:400; color:var(--dim); }
+@media(max-width:1180px){ .settings-view { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:820px){ .settings-view { grid-template-columns:minmax(0,1fr); } }
+/* 人生档案头部：启用开关与出生日期并排，避免单列占满导致右侧大片留白 */
+.life-top-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px; align-items:end; }
+.life-enable { height:100%; min-height:64px; }
+.life-birth .settings-label { margin-bottom:8px; }
 .settings-field { padding:14px 0; border-bottom:1px solid var(--line); }
 .settings-field:last-of-type { border-bottom:none; }
 .settings-label { font-size:13px; font-weight:600; margin-bottom:10px; }
@@ -2621,6 +2626,34 @@ html[data-fx="off"] *::after {
 .source-row input { accent-color:var(--mode); width:16px; height:16px; cursor:pointer; }
 .settings-actions { display:flex; align-items:center; gap:14px; margin-top:18px; }
 .settings-status { font-size:12px; color:var(--muted); }
+.diary-settings { margin-top:16px; padding-top:14px; border-top:1px dashed var(--line); }
+.diary-settings-head { display:flex; align-items:baseline; gap:10px; margin-bottom:10px; }
+.diary-settings-head b { font-size:13px; color:var(--text); }
+.diary-settings-head span { font-size:11px; color:var(--dim); }
+.diary-settings-row { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:10px; }
+.diary-settings-row .source-row { justify-content:space-between; }
+.diary-settings-row input[type="time"] { width:96px; accent-color:var(--mode); background:transparent; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:3px 6px; }
+.relation-add-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:10px; }
+.relation-add-grid .settings-input { width:100%; }
+.relation-add-grid .rel-lock { grid-column:1 / -1; }
+.relation-list { display:flex; flex-direction:column; gap:8px; }
+/* 当前关系：两行完整展示，不再把名称/平台/ID 挤成省略号 */
+.relation-row { display:flex; flex-direction:column; gap:6px; padding:9px 10px; border:1px solid var(--line); border-radius:9px; font-size:12px; color:var(--text); }
+.relation-line { display:flex; align-items:center; gap:8px; min-width:0; }
+.rel-top { flex-wrap:wrap; }
+.rel-bottom { flex-wrap:wrap; color:var(--muted); font-size:11px; }
+.rel-name { font-weight:600; max-width:100%; overflow-wrap:anywhere; }
+.rel-type { color:var(--muted); }
+.rel-lock-tag { font-size:10px; color:var(--mode); border:1px solid var(--mode); border-radius:999px; padding:1px 7px; }
+.rel-intimacy-input { width:62px; padding:4px 6px; text-align:center; }
+.rel-lock-mini { gap:4px; padding:4px 7px; font-size:11px; }
+.rel-enable { width:16px; height:16px; accent-color:var(--mode); cursor:pointer; }
+.rel-who, .rel-notes { max-width:100%; overflow-wrap:anywhere; }
+.relation-row.relation-off { opacity:.55; }
+.relation-row.relation-off .rel-name { text-decoration:line-through; }
+.relation-del { margin-left:auto; border:0; background:transparent; color:var(--muted); font-size:16px; cursor:pointer; }
+.relation-empty { font-size:12px; color:var(--dim); }
+@media(max-width:700px){ .diary-settings-row, .relation-add-grid, .life-top-row { grid-template-columns:1fr; } }
 @media(max-width:560px){ .source-list { grid-template-columns:1fr; } }
 
 /* 页签隔离：按 grid 的 data-view 隐藏不归属的卡片（与 card.hidden 数据层正交） */
