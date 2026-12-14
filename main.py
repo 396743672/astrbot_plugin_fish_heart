@@ -81,6 +81,19 @@ async def _yield_event_loop() -> None:
     await asyncio.sleep(0)
 
 
+class _SendReceipt:
+    """单次主动发送的回执；text 只包含已确认送达的部分。"""
+
+    __slots__ = ("ok", "text")
+
+    def __init__(self, ok: bool, text: str = "") -> None:
+        self.ok = bool(ok)
+        self.text = str(text or "")
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
 def _get_astrbot_session_lock_manager() -> Any:
     """惰性获取 AstrBot 全局会话锁管理器；旧版或测试桩缺失时返回 None。"""
     try:
@@ -508,7 +521,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.9.8"
+VERSION = "0.9.9"
 
 # 做梦偏好配置：设置页允许选的风格标签白名单（与 _conf_schema.json 的 options 一致）
 DREAM_STYLE_OPTIONS: tuple[str, ...] = (
@@ -16320,7 +16333,7 @@ class EmotionCore(Star):
                             self._dbg("生成期间状态或作息已变化，放弃发送特别日祝福")
                             return
                         send_start_ts = time.time()
-                        ok = await self._send_text(wish_umo, text)
+                        ok = await self._send_text_with_receipt(wish_umo, text)
                         if not ok and group_mode and not self._is_group(wish_umo):
                             fallback = self._proactive_target()
                             if (
@@ -16356,12 +16369,13 @@ class EmotionCore(Star):
                                         wish_umo = fallback
                                         text = fb_text
                                         send_start_ts = time.time()
-                                        ok = await self._send_text(wish_umo, text)
+                                        ok = await self._send_text_with_receipt(wish_umo, text)
                                 else:
                                     wish_umo = fallback
                                     send_start_ts = time.time()
-                                    ok = await self._send_text(wish_umo, text)
+                                    ok = await self._send_text_with_receipt(wish_umo, text)
                         if ok:
+                            text = ok.text
                             st_post = self.state
                             sd_post = self._special_state()
                             cal_day = now_dt.strftime("%Y-%m-%d")
@@ -16487,8 +16501,6 @@ class EmotionCore(Star):
                 and rest_info
                 and rest_info.get("kind") == "nap"
                 and rest_info.get("phase") == "check"
-                and kind != KIND_ANGRY
-                and not self._doubt_proactive_focus(umo, kind)
             )
             # 外部真实活动锚点：高情绪张力（生气/怀疑/欲求不满）与午睡轻问不抢戏；
             # 其余常规主动先读取未聊过的新鲜活动，作为候选话题线进入抽签。
@@ -16604,7 +16616,7 @@ class EmotionCore(Star):
                 self._dbg("生成期间会话或作息状态已变化，放弃发送自然早安")
                 return
             send_start_ts = time.time()
-            ok = await self._send_text(umo, text)
+            ok = await self._send_text_with_receipt(umo, text)
             if not ok and group_mode and not self._is_group(umo):
                 # 私聊发不出去（机器人没加他好友 / 平台不认这个 FriendMessage），
                 # 不能把这一轮直接丢掉：回落到群里说，至少不白跑一次生成。
@@ -16697,15 +16709,16 @@ class EmotionCore(Star):
                             text = fb_text
                             used_ext_ids = fb_used_ext_ids
                             send_start_ts = time.time()
-                            ok = await self._send_text(umo, text)
+                            ok = await self._send_text_with_receipt(umo, text)
                     else:
                         logger.warning(
                             "[鱼的心] 主动私聊发送失败（%s），改发到群：%r", umo, fallback
                         )
                         umo = fallback
                         send_start_ts = time.time()
-                        ok = await self._send_text(umo, text)
+                        ok = await self._send_text_with_receipt(umo, text)
             if ok:
+                text = ok.text
                 st_post = self.state
                 st_post["last_proactive"] = time.time()
                 st_post["last_proactive_text"] = text[:120]
@@ -17876,8 +17889,9 @@ class EmotionCore(Star):
             # 先消费本轮挂起再发消息，避免分段发送睡眠期间鱼主秒回并挂起新一轮后被误清
             send_start_ts = time.time()
             self._clear_pending_chat_checkin()
-            ok = await self._send_text(umo, text)
+            ok = await self._send_text_with_receipt(umo, text)
             if ok:
+                text = ok.text
                 st_post = self.state
                 cc_post = self._chat_checkin_state()
                 sent_ts = time.time()
@@ -18499,7 +18513,7 @@ class EmotionCore(Star):
 
             hold_last_before = float(self.state.get("sleep_chat_hold_last_ts", 0.0) or 0.0)
             send_start_ts = time.time()
-            ok = await self._send_text(target_umo, text)
+            ok = await self._send_text_with_receipt(target_umo, text)
             if (
                 not ok
                 and bool(self._cfg_group("enabled", False))
@@ -18521,8 +18535,9 @@ class EmotionCore(Star):
                         target_umo = fallback
                         text = fb_text
                         send_start_ts = time.time()
-                        ok = await self._send_text(target_umo, text)
+                        ok = await self._send_text_with_receipt(target_umo, text)
             if ok:
+                text = ok.text
                 st_post = self.state
                 gn_post = self._goodnight_notice_state()
                 sent_ts = time.time()
@@ -18822,8 +18837,9 @@ class EmotionCore(Star):
 
             send_start_ts = time.time()
             self._clear_pending_sleep_catch_dm()
-            ok = await self._send_text(dm_umo, text)
+            ok = await self._send_text_with_receipt(dm_umo, text)
             if ok:
+                text = ok.text
                 st_post = self.state
                 meta_post = self._doubt_meta()
                 sent_ts = time.time()
@@ -22332,9 +22348,7 @@ class EmotionCore(Star):
         )
         nap_check_proactive = bool(
             not is_grp
-            and not is_angry
             and special_item is None
-            and not doubt_proactive
             and lane != LANE_MORNING
             and rest_info is not None
             and rest_info.get("kind") == "nap"
@@ -26799,6 +26813,10 @@ class EmotionCore(Star):
             return {}
 
     async def _send_text(self, umo: str, text: str) -> bool:
+        """兼容旧调用者的布尔发送接口。"""
+        return bool(await self._send_text_with_receipt(umo, text))
+
+    async def _send_text_with_receipt(self, umo: str, text: str) -> _SendReceipt:
         """发送主动消息：有可用外部代发协议时优先代发，否则按标点分条发、中间留出打字间隔。"""
         if not self._valid_umo(umo):
             logger.warning(
@@ -26807,9 +26825,9 @@ class EmotionCore(Star):
                 "在目标会话发 /心 umo 可复制正确值",
                 umo,
             )
-            return False
+            return _SendReceipt(False)
         if not (text or "").strip():
-            return False
+            return _SendReceipt(False)
 
         # 通用代发协议优先（fish_heart_send_proactive），现网兼容回退（congling_send_proactive）。
         # 对方未装、关闭代发（返回 False）或异常时无损退回自带分段发送，不改变原发送链路。
@@ -26827,7 +26845,7 @@ class EmotionCore(Star):
                     handled = False
                 if handled:
                     self._dbg("主动消息已由外部代发协议发送（%s）", method_name)
-                    return True
+                    return _SendReceipt(True, (text or "").strip())
             except Exception as e:
                 self._dbg(
                     "外部代发协议 %s 失败，退回自带发送: %s",
@@ -26840,9 +26858,9 @@ class EmotionCore(Star):
         else:
             segments = [(text or "").strip()]
         if not segments or not segments[0]:
-            return False
+            return _SendReceipt(False)
 
-        sent_any = False
+        sent_segments: list[str] = []
         try:
             for idx, seg in enumerate(segments):
                 ok = await _await_with_timeout(
@@ -26857,13 +26875,14 @@ class EmotionCore(Star):
                         len(segments),
                     )
                     break
-                sent_any = True
+                sent_segments.append(seg)
                 if idx < len(segments) - 1:
                     # 越长的句子"打"得越久，封顶 3.5 秒
                     await asyncio.sleep(min(3.5, 0.8 + len(seg) * 0.06))
             if len(segments) > 1:
                 self._dbg("分段投递：共 %d 段", len(segments))
-            return sent_any
+            delivered = "".join(sent_segments)
+            return _SendReceipt(bool(delivered), delivered)
         except ValueError as e:
             logger.warning(
                 "[鱼的心] 主动发送失败（目标会话 UMO）：%s；umo=%r；"
@@ -26872,10 +26891,12 @@ class EmotionCore(Star):
                 _fmt_exc(e),
                 umo,
             )
-            return sent_any
+            delivered = "".join(sent_segments)
+            return _SendReceipt(bool(delivered), delivered)
         except Exception as e:
             logger.warning("[鱼的心] 发送失败: %s", _fmt_exc(e))
-            return sent_any
+            delivered = "".join(sent_segments)
+            return _SendReceipt(bool(delivered), delivered)
 
     # ---------------- 钩子：LLM 响应后（记录她的话） ----------------
 
@@ -28759,18 +28780,26 @@ class EmotionCore(Star):
                     return {"ok": False, "error": "出生日期须为 YYYY-MM-DD", "data": {}}
                 clean_events = life_profile_mod.normalize_events(events)
                 paths = ("life_profile.enabled", "life_profile.birth_date", "life_profile.events")
-                prev = {p: copy.deepcopy(self._cfg(p)) for p in paths}
-                ok = True
+                if not isinstance(self.cfg, dict):
+                    raise OSError("配置不可写")
+                # 老版本可能没有这一节或只有部分字段，失败时须恢复原有结构。
+                had_profile = "life_profile" in self.cfg
+                previous = self.cfg.get("life_profile")
                 try:
+                    if isinstance(previous, dict):
+                        self.cfg["life_profile"] = copy.deepcopy(previous)
                     ok = bool(self._cfg_set_path(paths[0], enabled))
                     ok = bool(self._cfg_set_path(paths[1], birth)) and ok
                     ok = bool(self._cfg_set_path(paths[2], clean_events)) and ok
                     if not ok:
                         raise OSError("写入配置项失败")
-                    self._cfg_save()
+                    if not self._cfg_save():
+                        raise OSError("配置写盘失败，请检查 AstrBot 配置目录权限")
                 except Exception:
-                    for p, v in prev.items():
-                        self._cfg_set_path(p, v)
+                    if had_profile:
+                        self.cfg["life_profile"] = previous
+                    else:
+                        self.cfg.pop("life_profile", None)
                     raise
             events = life_profile_mod.normalize_events(self._cfg("life_profile.events", []) or [])
             labels = getattr(life_profile_mod, "_KIND_LABEL", {})
@@ -28863,8 +28892,6 @@ class EmotionCore(Star):
         if not key or person_profiles_mod is None or not isinstance(applied, dict):
             return
         profiles = self._person_profiles()
-        if not profiles:
-            return
         now = time.time()
         row = profiles.get(key)
         if not isinstance(row, dict):
@@ -28880,6 +28907,16 @@ class EmotionCore(Star):
             if isinstance(raw, list):
                 protected = [str(e.get("user_id", "")) for e in raw
                              if isinstance(e, dict) and e.get("user_id")]
+            protected_existing = {
+                uid for uid in protected
+                if isinstance(profiles.get(uid), dict)
+            }
+            if len(protected_existing) > 60:
+                logger.warning(
+                    "[鱼的心] 受关系配置保护的个人档案有 %d 份，超过常规清理上限 60；"
+                    "将保留全部受保护档案",
+                    len(protected_existing),
+                )
             self.state["person_profiles"] = person_profiles_mod.prune(
                 profiles, cap=60, ttl_days=30, now=now, protected=protected,
             )
@@ -28903,13 +28940,18 @@ class EmotionCore(Star):
             # 未锁定条目按「这个人自己的九维档案」亲密值同步；没有档案时
             # 才回落鱼心全局当前亲密。锁定条目保留手填值，绝不回写全局。
             snap = self._mood_snapshot()
-            intimacy = float((snap.get("drives") or {}).get("intimacy", 60.0) or 60.0)
+            snapshot_drives = snap.get("drives") or {}
+            raw_intimacy = snapshot_drives.get("intimacy", 60.0)
+            intimacy = float(60.0 if raw_intimacy is None else raw_intimacy)
             values = {}
             for e in entries:
                 uid = str(e.get("user_id", ""))
-                if not uid:
+                if not uid or e.get("intimacy_locked") is True:
                     continue
-                values[uid] = self._person_profile_drives(uid)["intimacy"]
+                # Missing profile is intentionally omitted so sync_intimacy uses global fallback.
+                profile = self._person_profiles().get(uid)
+                if isinstance(profile, dict):
+                    values[uid] = self._person_profile_drives(uid)["intimacy"]
             entries = relations_mod.sync_intimacy(entries, values, default=intimacy)
             return {"valid": True, "entries": entries, "source": "fish_heart"}
         except Exception as exc:
@@ -30382,19 +30424,17 @@ class EmotionCore(Star):
         save = getattr(self.cfg, "save_config", None)
         if callable(save):
             try:
-                save()
-                return True
+                return save() is not False
             except Exception as e:
-                logger.warning("[鱼的心] 配置写盘失败（本次运行仍生效）: %s", _fmt_exc(e))
+                logger.warning("[鱼的心] 配置写盘失败: %s", _fmt_exc(e))
                 return False
         update = getattr(getattr(self, "context", None), "update_config", None)
         if not callable(update):
             return False
         try:
-            update(self.cfg)
-            return True
+            return update(self.cfg) is not False
         except Exception as e:
-            logger.warning("[鱼的心] 配置写盘失败（本次运行仍生效）: %s", _fmt_exc(e))
+            logger.warning("[鱼的心] 配置写盘失败: %s", _fmt_exc(e))
             return False
 
     @staticmethod

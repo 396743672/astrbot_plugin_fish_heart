@@ -102,7 +102,7 @@ def normalize_entries(entries):
 def sync_intimacy(entries, values, default=60.0):
     """未锁定条目按鱼心亲密度自动同步；锁定条目保留手填值。
 
-    values 是「用户 ID → 鱼心亲密度」映射，缺失时回落 default，并限幅 0-100。
+    values 是「已建档用户 ID → 鱼心亲密度」映射，缺失时回落全局 default；0 是有效值。
     """
     out = []
     for entry in entries:
