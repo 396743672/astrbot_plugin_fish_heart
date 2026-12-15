@@ -141,6 +141,12 @@ def prune(profiles, cap=50, ttl_days=30, now=0.0, protected=()):
     keep = {str(k) for k in (protected or ())}
     rows = [(k, v) for k, v in profiles.items() if isinstance(v, dict)
             and (str(k) in keep or float(v.get("last_any_at") or 0.0) >= cutoff)]
-    rows.sort(key=lambda kv: float(kv[1].get("last_any_at") or 0.0), reverse=True)
+    protected_rows = [row for row in rows if str(row[0]) in keep]
+    ordinary_rows = [row for row in rows if str(row[0]) not in keep]
+    protected_rows.sort(key=lambda kv: float(kv[1].get("last_any_at") or 0.0), reverse=True)
+    ordinary_rows.sort(key=lambda kv: float(kv[1].get("last_any_at") or 0.0), reverse=True)
     limit = max(1, int(cap or 50))
-    return {str(k): deepcopy(v) for k, v in rows[:limit]}
+    # Protected relationship users are retained even when their count alone exceeds cap.
+    ordinary_slots = max(0, limit - len(protected_rows))
+    rows = protected_rows + ordinary_rows[:ordinary_slots]
+    return {str(k): deepcopy(v) for k, v in rows}

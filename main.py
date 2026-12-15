@@ -39,7 +39,7 @@ try:
     from zoneinfo import ZoneInfo as _ZoneInfo
 except Exception:
     _ZoneInfo = None
-from typing import Any
+from typing import Any, Callable
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
@@ -79,6 +79,23 @@ async def _yield_event_loop() -> None:
     except RuntimeError:
         return
     await asyncio.sleep(0)
+
+
+class _SendReceipt:
+    """单次主动发送的回执；text 只包含已确认送达的部分。"""
+
+    __slots__ = ("ok", "text", "complete", "remaining")
+
+    def __init__(
+        self, ok: bool, text: str = "", *, complete: bool = False, remaining: str = ""
+    ) -> None:
+        self.ok = bool(ok)
+        self.text = str(text or "")
+        self.complete = bool(complete)
+        self.remaining = str(remaining or "")
+
+    def __bool__(self) -> bool:
+        return self.ok
 
 
 def _get_astrbot_session_lock_manager() -> Any:
@@ -508,7 +525,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.9.8"
+VERSION = "0.9.9"
 
 # 做梦偏好配置：设置页允许选的风格标签白名单（与 _conf_schema.json 的 options 一致）
 DREAM_STYLE_OPTIONS: tuple[str, ...] = (
@@ -16269,26 +16286,63 @@ class EmotionCore(Star):
                         dm_cand = str(st.get("umo") or "").strip()
                     if dm_cand and not self._is_group(dm_cand) and self._valid_umo(dm_cand):
                         wish_umo = dm_cand
+                cal_day = now_dt.date().isoformat()
+                pending = sd_st.get("pending_wish")
+                pending_text = ""
+                if (
+                    isinstance(pending, dict)
+                    and pending.get("day") == cal_day
+                    and pending.get("id") == str(special_item["id"])
+                ):
+                    pending_text = str(pending.get("text") or "").strip()
+                if pending_text:
+                    # 已经投递过的祝福只能在原会话、原人格续发，切换目标不消耗重试机会。
+                    target = str(pending.get("umo") or "")
+                    if pending.get("persona_id") != str(cur_pid or ""):
+                        return
+                    if target != wish_umo:
+                        # 上次私聊全失败、改发群后只送达一部分，仍可在原群补尾段。
+                        if not (group_mode and self._is_group(target)
+                                and target == self._proactive_target()):
+                            return
+                        wish_umo = target
                 if not await self._persona_owns_umo(cur_pid, wish_umo):
+                    if pending_text:
+                        return
                     if wish_umo != umo and await self._persona_owns_umo(cur_pid, umo):
                         wish_umo = umo
                     else:
                         self._dbg("特别日祝福目标会话已切换人格，跳过发送：%r", wish_umo)
                         wish_umo = ""
                 if wish_umo:
-                    if self._llm_busy or self.state is not st:
+                    def _same_wish_state() -> bool:
+                        return (
+                            self.state is st
+                            and st.get("special_days") is sd_st
+                            and self._current_persona_id() == cur_pid
+                        )
+
+                    def _wish_due() -> bool:
+                        current = self._now()
+                        if not _same_wish_state() or current.date().isoformat() != cal_day:
+                            return False
+                        item, _ = self._due_special_day_wish(current)
+                        return item is not None and item.get("id") == special_item["id"]
+
+                    if (self._llm_busy or not _wish_due()
+                            or float(sd_st.get("last_wish_try_ts") or 0.0) != last_try):
                         return
                     sd_st["last_wish_try_ts"] = now
 
                     def _wish_can_send() -> tuple[bool, dict]:
+                        if not _wish_due():
+                            return False, {}
                         re_dt = self._now()
-                        st_cur = self.state
                         re_slp = self._sleep_info(re_dt)
                         if (
-                            st_cur is not st
-                            or not self._cfg("enabled", True)
+                            not self._cfg("enabled", True)
                             or not self._cfg("proactive.enabled", True)
-                            or mode_of(float(st_cur.get("blame_pressure", 0.0))) == MODE_SHUT
+                            or mode_of(float(st.get("blame_pressure", 0.0))) == MODE_SHUT
                             or re_slp.get("asleep")
                             or re_slp.get("chat_delayed")
                             or re_slp.get("intimate_delayed")
@@ -16307,9 +16361,15 @@ class EmotionCore(Star):
 
                     try:
                         self._llm_busy = True
-                        text, mem_used = await self._gen_proactive_text(
-                            wish_umo, KIND_LONGING, special_item=special_item, met_days=met_days
-                        )
+                        if pending_text:
+                            text, mem_used = pending_text, False
+                        else:
+                            if isinstance(pending, dict):
+                                sd_st.pop("pending_wish", None)
+                            text, mem_used = await self._gen_proactive_text(
+                                wish_umo, KIND_LONGING,
+                                special_item=special_item, met_days=met_days,
+                            )
                         if not text:
                             return
                         if not await self._persona_owns_umo(cur_pid, wish_umo):
@@ -16320,8 +16380,11 @@ class EmotionCore(Star):
                             self._dbg("生成期间状态或作息已变化，放弃发送特别日祝福")
                             return
                         send_start_ts = time.time()
-                        ok = await self._send_text(wish_umo, text)
-                        if not ok and group_mode and not self._is_group(wish_umo):
+                        ok = await self._send_text_with_receipt(wish_umo, text, can_send=_wish_due)
+                        if (
+                            not ok and not pending_text and group_mode
+                            and not self._is_group(wish_umo) and _wish_due()
+                        ):
                             fallback = self._proactive_target()
                             if (
                                 fallback
@@ -16347,31 +16410,44 @@ class EmotionCore(Star):
                                         fallback, KIND_LONGING,
                                         special_item=special_item, met_days=met_days,
                                     )
-                                    fb_ok, re_wish_sleep = _wish_can_send()
-                                    if (
-                                        fb_text
-                                        and fb_ok
-                                        and await self._persona_owns_umo(cur_pid, fallback)
-                                    ):
-                                        wish_umo = fallback
-                                        text = fb_text
-                                        send_start_ts = time.time()
-                                        ok = await self._send_text(wish_umo, text)
-                                else:
-                                    wish_umo = fallback
-                                    send_start_ts = time.time()
-                                    ok = await self._send_text(wish_umo, text)
+                                    if not fb_text or not await self._persona_owns_umo(cur_pid, fallback):
+                                        return
+                                    text = fb_text
+                                wish_umo = fallback
+                                fb_ok, re_wish_sleep = _wish_can_send()
+                                if not fb_ok:
+                                    return
+                                send_start_ts = time.time()
+                                ok = await self._send_text_with_receipt(wish_umo, text, can_send=_wish_due)
+                        if not _same_wish_state():
+                            return
+                        if not _wish_due():
+                            # 跨日或设置已变更：只保留已送达部分的对话记录。
+                            if ok:
+                                await self._append_history(wish_umo, ok.text)
+                                await self._remember_proactive(wish_umo, ok.text)
+                            return
+                        if ok.remaining:
+                            sd_st["pending_wish"] = {
+                                "day": cal_day,
+                                "id": str(special_item["id"]),
+                                "umo": wish_umo,
+                                "persona_id": str(cur_pid or ""),
+                                "text": ok.remaining,
+                            }
                         if ok:
-                            st_post = self.state
-                            sd_post = self._special_state()
-                            cal_day = now_dt.strftime("%Y-%m-%d")
-                            if sd_post.get("wished_day") != cal_day:
-                                sd_post["wished_day"] = cal_day
-                                sd_post["wished_ids"] = []
-                            wished_ids = list(sd_post.get("wished_ids") or [])
-                            if special_item["id"] not in wished_ids:
-                                wished_ids.append(special_item["id"])
-                            sd_post["wished_ids"] = wished_ids
+                            text = ok.text
+                            st_post = st
+                            sd_post = sd_st
+                            if ok.complete:
+                                if sd_post.get("wished_day") != cal_day:
+                                    sd_post["wished_day"] = cal_day
+                                    sd_post["wished_ids"] = []
+                                wished_ids = list(sd_post.get("wished_ids") or [])
+                                if special_item["id"] not in wished_ids:
+                                    wished_ids.append(special_item["id"])
+                                sd_post["wished_ids"] = wished_ids
+                                sd_post.pop("pending_wish", None)
                             p_day = self._proactive_cycle_day(self._now(), info=re_wish_sleep)
                             if st_post.get("proactive_day") != p_day:
                                 st_post["proactive_day"] = p_day
@@ -16391,12 +16467,7 @@ class EmotionCore(Star):
                             st_post["drives"]["joy"] = clamp(st_post["drives"]["joy"] + 2.0)
                             if not self._is_group(wish_umo):
                                 self._push_recent("bot", text[:200])
-                                if rest_info and rest_info.get("kind") == "nap" and rest_info.get("phase") == "check":
-                                    or_post = self._owner_rest_state()
-                                    or_post["kind"] = "nap"
-                                    if float(or_post.get("since_ts", 0.0) or 0.0) <= 0.0:
-                                        or_post["since_ts"] = float(rest_info.get("since_ts", 0.0) or 0.0)
-                                    or_post["checked_ts"] = self._now().timestamp()
+                                self._mark_owner_nap_check_sent(rest_info, expected_state=st)
                             else:
                                 self._note_group_tail("her", text)
                             self._save_state()
@@ -16408,10 +16479,13 @@ class EmotionCore(Star):
                                 special_item.get("name", ""), text[:40],
                             )
                             return
+                        if ok.remaining:
+                            self._save_state()
                     except Exception as e:
                         logger.warning("[鱼的心] 特别的日子专属祝福失败: %s", _fmt_exc(e))
                     finally:
                         self._llm_busy = False
+                    return
 
         # 常规主动最短冷却（睡前兜底仍只要求离上一条至少 10 分钟）；
         # 过了最短冷却后随每次心跳按心情/关系/沉默概率自然决定何时开口，不再附加额外冷却抖动。
@@ -16487,8 +16561,6 @@ class EmotionCore(Star):
                 and rest_info
                 and rest_info.get("kind") == "nap"
                 and rest_info.get("phase") == "check"
-                and kind != KIND_ANGRY
-                and not self._doubt_proactive_focus(umo, kind)
             )
             # 外部真实活动锚点：高情绪张力（生气/怀疑/欲求不满）与午睡轻问不抢戏；
             # 其余常规主动先读取未聊过的新鲜活动，作为候选话题线进入抽签。
@@ -16604,7 +16676,7 @@ class EmotionCore(Star):
                 self._dbg("生成期间会话或作息状态已变化，放弃发送自然早安")
                 return
             send_start_ts = time.time()
-            ok = await self._send_text(umo, text)
+            ok = await self._send_text_with_receipt(umo, text)
             if not ok and group_mode and not self._is_group(umo):
                 # 私聊发不出去（机器人没加他好友 / 平台不认这个 FriendMessage），
                 # 不能把这一轮直接丢掉：回落到群里说，至少不白跑一次生成。
@@ -16697,15 +16769,16 @@ class EmotionCore(Star):
                             text = fb_text
                             used_ext_ids = fb_used_ext_ids
                             send_start_ts = time.time()
-                            ok = await self._send_text(umo, text)
+                            ok = await self._send_text_with_receipt(umo, text)
                     else:
                         logger.warning(
                             "[鱼的心] 主动私聊发送失败（%s），改发到群：%r", umo, fallback
                         )
                         umo = fallback
                         send_start_ts = time.time()
-                        ok = await self._send_text(umo, text)
+                        ok = await self._send_text_with_receipt(umo, text)
             if ok:
+                text = ok.text
                 st_post = self.state
                 st_post["last_proactive"] = time.time()
                 st_post["last_proactive_text"] = text[:120]
@@ -16737,11 +16810,7 @@ class EmotionCore(Star):
                 # 且不挂 awaiting_reply / +40 期待，避免他仍在睡觉却被 6h 未回扣情绪或加怀疑。
                 nap_check_sent = bool(nap_check_turn and not self._is_group(umo))
                 if nap_check_sent:
-                    or_st = self._owner_rest_state()
-                    or_st["kind"] = "nap"
-                    if float(or_st.get("since_ts", 0.0) or 0.0) <= 0.0:
-                        or_st["since_ts"] = float((rest_info or {}).get("since_ts", 0.0) or 0.0)
-                    or_st["checked_ts"] = self._now().timestamp()
+                    self._mark_owner_nap_check_sent(rest_info, expected_state=st)
                 else:
                     st_post["awaiting_reply"] = True
                     st_post["penalized_6h"] = False
@@ -16926,6 +16995,44 @@ class EmotionCore(Star):
             for k, v in new_state()["owner_rest"].items():
                 or_st.setdefault(k, v)
         return or_st
+
+    def _mark_owner_nap_check_sent(
+        self, expected_rest: dict | None, *, expected_state: dict | None = None
+    ) -> bool:
+        """只为仍处于同一轮午睡、且当前仍待轻问的状态记录已发送。"""
+        if expected_state is not None and self.state is not expected_state:
+            return False
+        if (
+            not isinstance(expected_rest, dict)
+            or expected_rest.get("kind") != "nap"
+            or expected_rest.get("phase") != "check"
+        ):
+            return False
+        expected_since = float(expected_rest.get("since_ts", 0.0) or 0.0)
+        if expected_since <= 0.0:
+            return False
+        current = self._active_owner_rest_info(self._now(), mutate=False)
+        if (
+            not current
+            or current.get("kind") != "nap"
+            or current.get("phase") != "check"
+            or abs(float(current.get("since_ts", 0.0) or 0.0) - expected_since) > 1.0
+        ):
+            return False
+        or_st = self._owner_rest_state()
+        stored_kind = str(or_st.get("kind") or "")
+        stored_since = float(or_st.get("since_ts", 0.0) or 0.0)
+        if (
+            stored_kind in ("nap", "night_sleep")
+            and stored_since > 0.0
+            and abs(stored_since - expected_since) > 1.0
+        ):
+            return False
+        or_st["kind"] = "nap"
+        if stored_since <= 0.0:
+            or_st["since_ts"] = expected_since
+        or_st["checked_ts"] = self._now().timestamp()
+        return True
 
     def _clear_owner_rest(self, cleared_ts: float | None = None) -> None:
         or_st = self._owner_rest_state()
@@ -17876,8 +17983,9 @@ class EmotionCore(Star):
             # 先消费本轮挂起再发消息，避免分段发送睡眠期间鱼主秒回并挂起新一轮后被误清
             send_start_ts = time.time()
             self._clear_pending_chat_checkin()
-            ok = await self._send_text(umo, text)
+            ok = await self._send_text_with_receipt(umo, text)
             if ok:
+                text = ok.text
                 st_post = self.state
                 cc_post = self._chat_checkin_state()
                 sent_ts = time.time()
@@ -18499,7 +18607,7 @@ class EmotionCore(Star):
 
             hold_last_before = float(self.state.get("sleep_chat_hold_last_ts", 0.0) or 0.0)
             send_start_ts = time.time()
-            ok = await self._send_text(target_umo, text)
+            ok = await self._send_text_with_receipt(target_umo, text)
             if (
                 not ok
                 and bool(self._cfg_group("enabled", False))
@@ -18521,8 +18629,9 @@ class EmotionCore(Star):
                         target_umo = fallback
                         text = fb_text
                         send_start_ts = time.time()
-                        ok = await self._send_text(target_umo, text)
+                        ok = await self._send_text_with_receipt(target_umo, text)
             if ok:
+                text = ok.text
                 st_post = self.state
                 gn_post = self._goodnight_notice_state()
                 sent_ts = time.time()
@@ -18822,8 +18931,9 @@ class EmotionCore(Star):
 
             send_start_ts = time.time()
             self._clear_pending_sleep_catch_dm()
-            ok = await self._send_text(dm_umo, text)
+            ok = await self._send_text_with_receipt(dm_umo, text)
             if ok:
+                text = ok.text
                 st_post = self.state
                 meta_post = self._doubt_meta()
                 sent_ts = time.time()
@@ -22332,9 +22442,7 @@ class EmotionCore(Star):
         )
         nap_check_proactive = bool(
             not is_grp
-            and not is_angry
             and special_item is None
-            and not doubt_proactive
             and lane != LANE_MORNING
             and rest_info is not None
             and rest_info.get("kind") == "nap"
@@ -26799,6 +26907,12 @@ class EmotionCore(Star):
             return {}
 
     async def _send_text(self, umo: str, text: str) -> bool:
+        """兼容旧调用者的布尔发送接口。"""
+        return bool(await self._send_text_with_receipt(umo, text))
+
+    async def _send_text_with_receipt(
+        self, umo: str, text: str, *, can_send: Callable[[], bool] | None = None
+    ) -> _SendReceipt:
         """发送主动消息：有可用外部代发协议时优先代发，否则按标点分条发、中间留出打字间隔。"""
         if not self._valid_umo(umo):
             logger.warning(
@@ -26807,13 +26921,15 @@ class EmotionCore(Star):
                 "在目标会话发 /心 umo 可复制正确值",
                 umo,
             )
-            return False
+            return _SendReceipt(False)
         if not (text or "").strip():
-            return False
+            return _SendReceipt(False)
 
         # 通用代发协议优先（fish_heart_send_proactive），现网兼容回退（congling_send_proactive）。
         # 对方未装、关闭代发（返回 False）或异常时无损退回自带分段发送，不改变原发送链路。
         for method_name, proxy in self._iter_proactive_send_proxies():
+            if can_send is not None and not can_send():
+                return _SendReceipt(False)
             try:
                 res = proxy(umo, text)
                 if inspect.isawaitable(res):
@@ -26827,7 +26943,7 @@ class EmotionCore(Star):
                     handled = False
                 if handled:
                     self._dbg("主动消息已由外部代发协议发送（%s）", method_name)
-                    return True
+                    return _SendReceipt(True, (text or "").strip(), complete=True)
             except Exception as e:
                 self._dbg(
                     "外部代发协议 %s 失败，退回自带发送: %s",
@@ -26840,11 +26956,13 @@ class EmotionCore(Star):
         else:
             segments = [(text or "").strip()]
         if not segments or not segments[0]:
-            return False
+            return _SendReceipt(False)
 
-        sent_any = False
+        sent_segments: list[str] = []
         try:
             for idx, seg in enumerate(segments):
+                if can_send is not None and not can_send():
+                    break
                 ok = await _await_with_timeout(
                     self.context.send_message(umo, MessageChain([Plain(seg)])),
                     timeout=PROACTIVE_SEND_TIMEOUT,
@@ -26857,13 +26975,12 @@ class EmotionCore(Star):
                         len(segments),
                     )
                     break
-                sent_any = True
+                sent_segments.append(seg)
                 if idx < len(segments) - 1:
                     # 越长的句子"打"得越久，封顶 3.5 秒
                     await asyncio.sleep(min(3.5, 0.8 + len(seg) * 0.06))
             if len(segments) > 1:
                 self._dbg("分段投递：共 %d 段", len(segments))
-            return sent_any
         except ValueError as e:
             logger.warning(
                 "[鱼的心] 主动发送失败（目标会话 UMO）：%s；umo=%r；"
@@ -26872,10 +26989,14 @@ class EmotionCore(Star):
                 _fmt_exc(e),
                 umo,
             )
-            return sent_any
         except Exception as e:
             logger.warning("[鱼的心] 发送失败: %s", _fmt_exc(e))
-            return sent_any
+        delivered = "".join(sent_segments)
+        return _SendReceipt(
+            bool(delivered), delivered,
+            complete=len(sent_segments) == len(segments),
+            remaining="".join(segments[len(sent_segments):]),
+        )
 
     # ---------------- 钩子：LLM 响应后（记录她的话） ----------------
 
@@ -28759,18 +28880,26 @@ class EmotionCore(Star):
                     return {"ok": False, "error": "出生日期须为 YYYY-MM-DD", "data": {}}
                 clean_events = life_profile_mod.normalize_events(events)
                 paths = ("life_profile.enabled", "life_profile.birth_date", "life_profile.events")
-                prev = {p: copy.deepcopy(self._cfg(p)) for p in paths}
-                ok = True
+                if not isinstance(self.cfg, dict):
+                    raise OSError("配置不可写")
+                # 老版本可能没有这一节或只有部分字段，失败时须恢复原有结构。
+                had_profile = "life_profile" in self.cfg
+                previous = self.cfg.get("life_profile")
                 try:
+                    if isinstance(previous, dict):
+                        self.cfg["life_profile"] = copy.deepcopy(previous)
                     ok = bool(self._cfg_set_path(paths[0], enabled))
                     ok = bool(self._cfg_set_path(paths[1], birth)) and ok
                     ok = bool(self._cfg_set_path(paths[2], clean_events)) and ok
                     if not ok:
                         raise OSError("写入配置项失败")
-                    self._cfg_save()
+                    if not self._cfg_save():
+                        raise OSError("配置写盘失败，请检查 AstrBot 配置目录权限")
                 except Exception:
-                    for p, v in prev.items():
-                        self._cfg_set_path(p, v)
+                    if had_profile:
+                        self.cfg["life_profile"] = previous
+                    else:
+                        self.cfg.pop("life_profile", None)
                     raise
             events = life_profile_mod.normalize_events(self._cfg("life_profile.events", []) or [])
             labels = getattr(life_profile_mod, "_KIND_LABEL", {})
@@ -28863,8 +28992,6 @@ class EmotionCore(Star):
         if not key or person_profiles_mod is None or not isinstance(applied, dict):
             return
         profiles = self._person_profiles()
-        if not profiles:
-            return
         now = time.time()
         row = profiles.get(key)
         if not isinstance(row, dict):
@@ -28880,6 +29007,16 @@ class EmotionCore(Star):
             if isinstance(raw, list):
                 protected = [str(e.get("user_id", "")) for e in raw
                              if isinstance(e, dict) and e.get("user_id")]
+            protected_existing = {
+                uid for uid in protected
+                if isinstance(profiles.get(uid), dict)
+            }
+            if len(protected_existing) > 60:
+                logger.warning(
+                    "[鱼的心] 受关系配置保护的个人档案有 %d 份，超过常规清理上限 60；"
+                    "将保留全部受保护档案",
+                    len(protected_existing),
+                )
             self.state["person_profiles"] = person_profiles_mod.prune(
                 profiles, cap=60, ttl_days=30, now=now, protected=protected,
             )
@@ -28888,8 +29025,13 @@ class EmotionCore(Star):
         """取某人有效九维；锁定亲密只覆盖本人那份。"""
         if person_profiles_mod is None:
             return dict((getattr(self, "state", {}) or {}).get("drives") or {})
-        row = self._person_profiles().get(str(key or ""))
+        # 关系协议是只读查询，衰减只能作用于副本，不能因为打开衣库/面板
+        # 就改变持久化档案的 drives 或 updated_at。
+        st = self.state if isinstance(getattr(self, "state", None), dict) else {}
+        rows = st.get("person_profiles")
+        row = rows.get(str(key or "")) if isinstance(rows, dict) else None
         if isinstance(row, dict):
+            row = copy.deepcopy(row)
             person_profiles_mod.decay_profile(row, time.time(), self._tick_interval())
         return person_profiles_mod.effective_drives(row, locked_intimacy)
 
@@ -28903,13 +29045,23 @@ class EmotionCore(Star):
             # 未锁定条目按「这个人自己的九维档案」亲密值同步；没有档案时
             # 才回落鱼心全局当前亲密。锁定条目保留手填值，绝不回写全局。
             snap = self._mood_snapshot()
-            intimacy = float((snap.get("drives") or {}).get("intimacy", 60.0) or 60.0)
+            snapshot_drives = snap.get("drives") or {}
+            raw_intimacy = snapshot_drives.get("intimacy", 60.0)
+            intimacy = float(60.0 if raw_intimacy is None else raw_intimacy)
+            profile_rows = self.state.get("person_profiles")
             values = {}
             for e in entries:
                 uid = str(e.get("user_id", ""))
-                if not uid:
+                if not uid or e.get("intimacy_locked") is True:
                     continue
-                values[uid] = self._person_profile_drives(uid)["intimacy"]
+                # Missing profile is intentionally omitted so sync_intimacy uses global fallback.
+                profile = (
+                    profile_rows.get(uid)
+                    if isinstance(profile_rows, dict)
+                    else None
+                )
+                if isinstance(profile, dict):
+                    values[uid] = self._person_profile_drives(uid)["intimacy"]
             entries = relations_mod.sync_intimacy(entries, values, default=intimacy)
             return {"valid": True, "entries": entries, "source": "fish_heart"}
         except Exception as exc:
@@ -30382,19 +30534,17 @@ class EmotionCore(Star):
         save = getattr(self.cfg, "save_config", None)
         if callable(save):
             try:
-                save()
-                return True
+                return save() is not False
             except Exception as e:
-                logger.warning("[鱼的心] 配置写盘失败（本次运行仍生效）: %s", _fmt_exc(e))
+                logger.warning("[鱼的心] 配置写盘失败: %s", _fmt_exc(e))
                 return False
         update = getattr(getattr(self, "context", None), "update_config", None)
         if not callable(update):
             return False
         try:
-            update(self.cfg)
-            return True
+            return update(self.cfg) is not False
         except Exception as e:
-            logger.warning("[鱼的心] 配置写盘失败（本次运行仍生效）: %s", _fmt_exc(e))
+            logger.warning("[鱼的心] 配置写盘失败: %s", _fmt_exc(e))
             return False
 
     @staticmethod
